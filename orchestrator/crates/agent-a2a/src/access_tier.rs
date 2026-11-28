@@ -148,6 +148,7 @@ mod tests {
             tier_cap: None,
             locale: None,
             pick: None,
+            src: None,
             signed_prompt: None,
         }
     }
@@ -204,6 +205,7 @@ mod tests {
             tier_cap: cap,
             locale: None,
             pick: None,
+            src: None,
             signed_prompt: None,
         }
     }

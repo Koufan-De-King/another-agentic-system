@@ -22,7 +22,7 @@ use orch_app::{
 };
 use orch_core::{
     AccessTier, AgentId, AgentTarget, Event, Input, LocaleHint, Mention, ModelPick, Origin,
-    PromptClaims, ThreadId, ThreadRecord, UiCatalogData, fork_message, is_fork_at, report,
+    StoredClaims, ThreadId, ThreadRecord, UiCatalogData, fork_message, is_fork_at, report,
 };
 use orch_ports::{Clock, Ports, Principal};
 
@@ -573,11 +573,12 @@ struct Arrived<'a> {
 /// touched. The raw `forwardedProps` is read the same way.
 fn claims_of(
     arrived: &Arrived<'_>,
+    principal: &Principal,
     aud: &str,
     thread: &str,
     source: &SignedSource,
     envelope: &str,
-) -> Result<PromptClaims, ApiError> {
+) -> Result<StoredClaims, ApiError> {
     // the same bytes the typed view was parsed from, so none of this can fail
     let unreadable = || AppError::internal("the signed part of a parsed request is not there");
     let body: serde_json::Value = serde_json::from_slice(arrived.body).map_err(|_| unreadable())?;
@@ -600,6 +601,9 @@ fn claims_of(
             forwarded_props: body.get("forwardedProps"),
         },
         envelope,
+        // The credential's own: its `sub` (never the owner key or an e-mail) and its `azp`.
+        principal.subject.as_deref(),
+        principal.client_id.as_deref(),
     ))
 }
 
@@ -734,13 +738,15 @@ async fn attempt<P: Ports>(
             && let Some(aud) = arrived.intake.public_origin.as_deref()
             && let Some(source) = &signed_source
         {
-            signed.claims = Some(claims_of(
+            let claims = claims_of(
                 arrived,
+                principal,
                 aud,
                 input.thread_id.as_str(),
                 source,
                 signed.envelope.as_str(),
-            )?);
+            )?;
+            signed.claims = Some(claims);
         }
     }
     let held = held_message_ids(input);

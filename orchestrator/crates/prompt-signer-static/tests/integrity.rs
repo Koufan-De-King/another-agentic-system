@@ -11,6 +11,9 @@ use orch_prompt_statement::{
 };
 use serde_json::{Value, json};
 
+/// The envelope the person's `user` was computed for: a compact JWS of three parts with a detached payload.
+const ENVELOPE: &str = "eyJhbGciOiJFZERTQSJ9..c2ln";
+
 fn statement(user: UserClaims) -> Statement {
     Statement {
         aud: "https://models.test.invalid".into(),
@@ -47,7 +50,7 @@ async fn attest_and_sign(
     statement: &Statement,
     received: &Received<'_>,
 ) -> Result<String, StatementError> {
-    let payload = statement.attest(Some(received))?;
+    let payload = statement.attest(Some(received), Some(ENVELOPE))?;
     Ok(signer.sign(&payload).await.unwrap().into_string())
 }
 
@@ -57,7 +60,7 @@ fn person_signed_for() -> (Value, Value, UserClaims) {
     let user = UserClaims::from_request(
         "https://api.test.invalid",
         &received(&content, &props),
-        "eyJhbGciOiJFZERTQSJ9..c2ln",
+        ENVELOPE,
     );
     (content, props, user)
 }

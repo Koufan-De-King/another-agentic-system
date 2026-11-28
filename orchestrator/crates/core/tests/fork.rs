@@ -585,7 +585,10 @@ fn an_edit_carries_the_persons_envelope_to_the_delegation_and_to_no_event() {
             "and the docs?".into(),
             Some("m-edit".into()),
             None,
-            Some(SignedPrompt::envelope_only(ENVELOPE.to_owned())),
+            Some(SignedPrompt::envelope_only(
+                ENVELOPE.to_owned(),
+                orch_core::Source::Chat,
+            )),
         )),
     )
     .unwrap();
@@ -595,7 +598,10 @@ fn an_edit_carries_the_persons_envelope_to_the_delegation_and_to_no_event() {
     });
     assert_eq!(
         sent,
-        Some(Some(SignedPrompt::envelope_only(ENVELOPE.to_owned())))
+        Some(Some(SignedPrompt::envelope_only(
+            ENVELOPE.to_owned(),
+            orch_core::Source::Chat
+        )))
     );
     let log = commands
         .iter()

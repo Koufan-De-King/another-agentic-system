@@ -38,19 +38,25 @@ fn said(text: &str, signed_prompt: Option<&str>) -> Input {
 }
 
 fn signature(envelope: &str) -> SignedPrompt {
-    SignedPrompt::envelope_only(envelope.to_owned())
+    SignedPrompt::envelope_only(envelope.to_owned(), Source::Chat)
 }
 
-/// A run's claims, each member a word no other part of a command could be mistaken for.
-fn claims() -> PromptClaims {
-    PromptClaims {
-        aud: "https://aud.test.invalid".into(),
-        thread: "thread-as-sent".into(),
-        agent: "agent-as-sent".into(),
-        msg: "message-id-as-sent".into(),
-        content_sha256: "content-hash".into(),
-        props_sha256: "props-hash".into(),
-    }
+/// A run's claims, each member a word no other part of a command could be mistaken for. Only an
+/// intake makes them (`StoredClaims::from_request`), so a test reads one back the way the store
+/// does.
+fn claims() -> StoredClaims {
+    serde_json::from_value(serde_json::json!({
+        "env_sha256": "iNRoiK7JIHQ1JbrXT5Hrd4_oCobJZQQterTuk6SZSHc",
+        "aud": "https://aud.test.invalid",
+        "thread": "thread-as-sent",
+        "agent": "agent-as-sent",
+        "msg": "message-id-as-sent",
+        "content_sha256": "content-hash",
+        "props_sha256": "props-hash",
+        "sub": "person-1",
+        "azp": "desktop",
+    }))
+    .expect("a stored claim")
 }
 
 fn signed_with_claims() -> SignedPrompt {
@@ -325,7 +331,8 @@ fn the_ledger_keeps_the_envelope_under_its_own_name_and_an_old_one_has_none() {
     let stored = serde_json::to_value(&stopped.job).unwrap();
     assert_eq!(
         stored["afterStopSignedPrompt"],
-        serde_json::json!({"envelope": ENVELOPE}),
+        // the envelope, and what started the run beside it (ADR 0087, ANR-1429)
+        serde_json::json!({"envelope": ENVELOPE, "src": "chat"}),
         "{stored}"
     );
     let back: Job = serde_json::from_value(stored).unwrap();
@@ -441,16 +448,25 @@ fn debug_shows_the_length_of_every_claim_and_never_its_value() {
     let c = claims();
     for (member, value) in [
         ("envelope", ENVELOPE.to_owned()),
-        ("aud", c.aud),
-        ("thread", c.thread),
-        ("agent", c.agent),
-        ("msg", c.msg),
-        ("content_sha256", c.content_sha256),
-        ("props_sha256", c.props_sha256),
+        ("env_sha256", c.env_sha256().to_owned()),
+        ("aud", c.aud().to_owned()),
+        ("thread", c.thread().to_owned()),
+        ("agent", c.agent().to_owned()),
+        ("msg", c.msg().to_owned()),
+        ("content_sha256", c.content_sha256().to_owned()),
+        ("props_sha256", c.props_sha256().to_owned()),
     ] {
         assert!(!shown.contains(&value), "{member}: {shown}");
         assert!(
             shown.contains(&format!("{member}: <{} bytes>", value.len())),
+            "{member}: {shown}"
+        );
+    }
+    // the two identifiers are shown as optional lengths too, never as values
+    for (member, value) in [("sub", c.sub().unwrap()), ("azp", c.azp().unwrap())] {
+        assert!(!shown.contains(value), "{member}: {shown}");
+        assert!(
+            shown.contains(&format!("{member}: Some(<{} bytes>)", value.len())),
             "{member}: {shown}"
         );
     }

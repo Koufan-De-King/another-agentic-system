@@ -17,6 +17,8 @@ jiff.workspace = true
 sha2.workspace = true
 regex.workspace = true
 unicode-normalization.workspace = true
+# The statement's `Source` and the claims the intake stores with a signed prompt (pure).
+orch-prompt-statement.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

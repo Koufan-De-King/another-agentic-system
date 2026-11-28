@@ -68,6 +68,7 @@ fn request(ep: &AgentEndpoint, text: &str) -> SendRequest {
         tier_cap: None,
         locale: None,
         pick: None,
+        src: None,
         signed_prompt: None,
     }
 }

@@ -26,6 +26,12 @@ const EMAIL_VERIFIED: &str = "email_verified";
 const AUTHORIZED_PARTY: &str = "azp";
 const CLIENT_ID: &str = "client_id";
 
+/// The token's subject (RFC 9068 `sub`): an opaque id the issuer assigned, and the statement's `sub`
+/// (ADR 0087). **It is not the owner key and never an e-mail derived from it**: a token that carries
+/// no `sub` leaves [`Principal::subject`] empty, and no statement is attested for it, rather than
+/// sending the e-mail. It is read as the user claim is (trimmed, not blank, no control character).
+const SUBJECT: &str = "sub";
+
 /// A claim by its name, then, when `path` has dots and there is no claim of that exact name (a
 /// namespaced claim such as `https://example.com/roles` has dots in its name), by the path
 /// through the objects: `realm_access.roles`.
@@ -101,11 +107,11 @@ pub(crate) fn principal(
             "the token's e-mail is not verified",
         ));
     }
-    let user = user(claims, user_claim).ok_or_else(|| {
+    let user_id = user(claims, user_claim).ok_or_else(|| {
         AuthError::invalid_bearer(format!("the token has no usable {user_claim:?} claim"))
     })?;
     Ok(Principal {
-        user: UserId::new(user),
+        user: UserId::new(user_id),
         email: text(claims, EMAIL).map(str::to_owned),
         name: text(claims, NAME).map(str::to_owned),
         roles: roles_claim
@@ -118,6 +124,10 @@ pub(crate) fn principal(
             .and_then(Value::as_i64)
             .and_then(|seconds| Timestamp::from_second(seconds).ok()),
         client_id: Some(client_of(claims)),
+        // The token's subject, when it has one: the statement's `sub` (ADR 0087). Never the owner
+        // key: a token with no `sub` gets `None`, and the statement path refuses rather than send
+        // an e-mail. Read as the user claim is, so a blank or control-bearing value is none.
+        subject: user(claims, SUBJECT).map(str::to_owned),
     })
 }
 
@@ -210,6 +220,46 @@ mod tests {
         assert_eq!(at(json!("soon")), None);
         let none = principal(&claims(json!({"email": "a@b.c"})), "email", None).unwrap();
         assert_eq!(none.expires_at, None);
+    }
+
+    #[test]
+    fn the_principal_carries_the_tokens_subject_and_never_falls_back_to_the_e_mail() {
+        let c = claims(json!({"email": "alice@example.com", "sub": "idp|42"}));
+        let p = principal(&c, "email", None).unwrap();
+        assert_eq!(p.subject.as_deref(), Some("idp|42"));
+        assert_ne!(p.subject.as_deref(), Some(p.user.as_str()));
+        // a token with no `sub` has no subject: the e-mail is never used in its place
+        let p = principal(
+            &claims(json!({"email": "alice@example.com"})),
+            "email",
+            None,
+        )
+        .unwrap();
+        assert_eq!(p.subject, None);
+        // and a `sub` that is not usable text is none either: it is read as the user claim is
+        for bad in [
+            json!(5),
+            json!("  "),
+            json!(["x"]),
+            json!("idp\n|42"),
+            json!("idp|42\u{7f}"),
+        ] {
+            let p = principal(
+                &claims(json!({"email": "a@b.c", "sub": bad})),
+                "email",
+                None,
+            )
+            .unwrap();
+            assert_eq!(p.subject, None, "{bad}");
+        }
+        // ... trimmed, as the user claim is
+        let p = principal(
+            &claims(json!({"email": "a@b.c", "sub": " idp|42 "})),
+            "email",
+            None,
+        )
+        .unwrap();
+        assert_eq!(p.subject.as_deref(), Some("idp|42"));
     }
 
     #[test]

@@ -124,6 +124,9 @@ pub struct SendCall {
     pub locale: Option<orch_core::LocaleHint>,
     /// The model and reasoning effort picked for the message (ADR 0086), checked against the live card before anything is written, and carried as the tier is.
     pub pick: Option<orch_core::ModelPick>,
+    /// What started the run the request's statement is for (ADR 0087's `src`, ANR-1429): what an
+    /// adapter would attest with, and `None` for the orchestrator's own words.
+    pub src: Option<orch_prompt_statement::Source>,
     /// The person's prompt signature the request carried (ADR 0087): what an adapter would pass on
     /// to the agent's message, byte for byte.
     pub signed_prompt: Option<orch_core::SignedPrompt>,
@@ -1842,6 +1845,7 @@ impl AgentClient for ScriptedAgent {
                 tier: req.tier,
                 locale: req.locale.clone(),
                 pick: req.pick.clone(),
+                src: req.src,
                 signed_prompt: req.signed_prompt.clone(),
             })));
             if let Some(hook) = st.on_send.take() {

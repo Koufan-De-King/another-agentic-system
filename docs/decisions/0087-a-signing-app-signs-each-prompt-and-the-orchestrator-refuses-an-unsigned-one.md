@@ -431,3 +431,93 @@ the port set's signer being `NoPromptSigner`.
 *Verified 2026-11-28 on this branch: `cargo test -p orch-config` (the section, its rules, the schema) and
 `cargo test -p orchestrator` pass without and with the feature, and the production refusal was seen to fail when its
 guard was removed. The missing-feature refusal is a unit test of the binary (`a_static_prompt_signer_without_its_feature_stops_startup`).*
+
+*Amended 2026-11-28 (ANR-1429): a second way to attest, from the claims the intake kept, and the members the send
+path was missing.* The integrity rule above compares the statement with the request. At send time that request is
+gone: `Received` holds the original `content` and `forwardedProps`, and ANR-1422 keeps only their hashes. Three more
+members had no source at send time: `azp` (on `Principal.client_id` at intake, not carried), `sub` (`Principal` had
+no token subject, and the owner key is normally the e-mail), and `src` (`SendRequest` did not say what started the
+run). This note records what changed. **Nothing puts a statement on a message yet** (ANR-1431 is its first caller), so
+nothing of this is observable on the wire today.
+
+- **The second entry, `Statement::attest_from_stored`.** It takes the claims the intake computed
+  (`StoredClaims`) and the message being sent, and attests **without** `Received`. The hashes are not recomputed —
+  they cannot be — and are trusted **from the database**, never from the request being sent. That trust rests on the
+  intake, which ran the presence check on a signing client's envelope and refused the message with decision 7's `403`
+  before it was accepted, and which computed every claim in the same call that read the envelope, from the request as
+  it arrived. `StoredClaims`' one constructor is `from_request`, which takes the `Received` and the envelope's bytes —
+  what only an intake has; the send path has the stored value and never the request, so it cannot make a claim up. The
+  type is `Deserialize` because that is how a store reads a row back, and **that is not a check**: the property that
+  matters is that **no request body is ever deserialised into a `SignedPrompt`**. The paths were checked: the AG-UI
+  body, the fork and edit bodies and `startChildSession`'s body are the API's own shapes and take the envelope from one
+  `metadata` member as a string; the MCP surface's principal carries no prompt; `Input` and `Command` are not
+  `Deserialize`; no `EventBody` variant holds a signed prompt; the outbox row and the job ledger are written only by
+  the orchestrator. **A route that accepted a `SignedPrompt`-shaped body would break this**, because it would let a
+  caller name the hashes the send path trusts.
+- **What it rechecks.** `thread`, `agent` and `msg` **where the send still knows it** — a delegation does not, because
+  the outbox row's id is the A2A message's, never the AG-UI one; the statement's `sub` and `azp` must be the
+  credential's kept at intake; `env_sha256` must be the hash of the envelope being sent, so a row that reached another
+  envelope is refused; and `exp` must obey the lifetime rule. **The alias list is the resolved agent's own**
+  (`Sending::agent_aliases`): an empty list is the safe default, and a wider one would turn the check into "the stored
+  name is some agent", which is what a row moved to another thread's agent would pass. A disagreement is
+  `StatementError::Stored`, the orchestrator's own mistake, never a `403` to the person. **What it does not recheck:**
+  the envelope's signature (nothing on this path verifies it), `aud` (the deployment's configuration, kept at intake),
+  and the two content hashes, which are trusted by construction. An envelope that is empty or over 16 KiB is refused
+  on **both** attestation paths (`StatementError::Envelope`), rather than hashed into a payload no verifier could
+  accept.
+- **`sub` and `azp` are kept with the signed prompt.** `Principal` gained `subject`, the token's `sub` claim, filled
+  by `auth-jwt` and `None` for a credential with no token (the proxy header, an MCP static token). It is **never the
+  owner key and never an e-mail derived from it**: a token with no `sub` leaves it empty and no statement is attested
+  for it, rather than sending the e-mail to the gateway. `auth-jwt` reads it as it reads the user claim (trimmed, not
+  blank, no control character), so a value that could not be a user is no subject either. `StoredClaims` carries `sub`
+  and `azp` beside the hashes, so they ride the one value `SignedPrompt` already was. `azp` is the port's `client_id`
+  verbatim, the token-with-no-client sentinel (`Some("")`) included.
+- **What a message with no envelope carries: nothing.** A web client's message (and a schedule's, a webhook's or an
+  MCP message) has no `SignedPrompt`, so no claims and no `sub`/`azp`: it is **not** attested from stored claims, and
+  the rider must not pretend otherwise. Its statement, were one built, would have `user: null` — but its `sub` and
+  `azp` would have to be kept for it too, which this change does not do. If the owner wants the web's messages
+  attested, that is a new input to store, and a card of its own.
+- **`src` is kept with the prompt, and named on the request.** `SignedPrompt.src` is the closed `Source`
+  (`chat`, `resume`, `schedule`, `webhook`, `mcp`), set by the route that took the message — the AG-UI translation
+  knows `chat` from a new message and `resume` from an answer, and the fork, the edit and the helper-session start say
+  `chat` — and never guessed. `SendRequest.src` names it for the send path. `None` on both is a prompt stored before
+  the member existed (a rolling upgrade) or a message that carries no prompt at all (the MCP surface's static token, a
+  schedule, a webhook, the orchestrator's own rework, ask or verifier): no statement, which fails closed.
+- **`exp` is bounded by the signer's leaf, and refused when it has none.** `PromptSigner::not_after()` reports the
+  leaf's end of validity (`None` for a signer that has none), the static signer reads it from its certificate, and
+  `statement_exp_of(iat, Option<u64>)` **refuses** (`StatementError::NoExpiry`) rather than guess. The port's
+  conformance testkit gained `the_exp_is_the_leafs_not_after`: a signer that reports an end signs a statement whose
+  `exp` is exactly it, and one that reports none makes the caller refuse.
+- **A security review is asked for by the card this note answers (ANR-1429).** The new path trusts hashes it does not
+  recompute, and keeps two identifiers (a token subject and a client id) beside the envelope in the outbox row and the
+  job ledger. Neither is the e-mail, and neither is printed by a `Debug` or a log line; the review is to say whether
+  keeping them there is acceptable, and whether the recheck above is enough.
+- **What the verifier checks, and the one rule that follows (ANR-Q179, the owner's answer of 2026-11-28).** The
+  verifier behind the model gateway binds `sha256(envelope)` to `user.env_sha256`, and does **not** re-verify the
+  envelope's signature over the payload rebuilt from `user`. So the binding this side owes it is the envelope's exact
+  bytes, and the rule that follows is: **every `user` member must be the one derived from the envelope at intake** —
+  which is what [`StoredClaims::from_request`](../../orchestrator/crates/prompt-statement/src/statement.rs) does (it
+  reads the request as it arrived), and what the stored `env_sha256` compared at send time pins. A `user` member that
+  disagreed with the envelope's own bytes is impossible unless a future caller builds claims from something other than
+  the envelope; that is the invariant to keep, not a check the send path can perform.
+- **Two things ANR-1431 must bring, recorded here so the next holder sees them.** The AG-UI message id is not carried
+  to the send, so `Sending.msg` is always `None` and no send path can check it (the outbox row's id is the A2A
+  message's, never the AG-UI one). And an authenticator that cannot supply a `sub` attests nothing today, silently; an
+  explicit refusal in production for such a deployment is ANR-1431's too. Both are its prerequisites.
+
+*Verified 2026-11-28 on this branch (`opencode/anr-1429-statement-inputs`, base `00d7aacc`), by running the gate on
+the final tree: `cargo fmt --all -- --check` (0), `cargo clippy --workspace --all-targets --locked -- -D warnings`
+(0), `cargo test` on `orch-core`, `orch-ports`, `orch-config`, `orch-prompt-statement`, `orch-prompt-signer-static`,
+`orch-app`, `orch-api`, `orch-agent-a2a`, `orch-surface-agui`, `orch-agui-projection` and `orchestrator`
+(**4646 passed, 0 failed, 1 ignored, across 261 test binaries**), `tools/sqlx-out-check.sh` (0) and
+`tools/docs-check/check-docs.mjs` (0). No Postgres-backed store test ran:
+the gate names none. The stored-claims recheck was seen **red**: with its `thread` check removed,
+`a_stored_claim_of_another_thread_is_refused` failed (exit 101), and with `statement_exp_of` answering a guess instead
+of `NoExpiry`, `an_exp_is_bounded_by_the_signers_end_or_refused` failed; both passed again once restored. The ledger
+test `the_ledger_keeps_the_envelope_under_its_own_name_and_an_old_one_has_none` failed on the first run because the
+envelope now carries `src`, and was updated to say so. **The security review the card asks for happened** (a
+reviewer's lens on this diff): it found that the surface tests were red because the harness never set a token subject
+(fixed in the harness, and `orch-surface-agui`/`orch-agui-projection` are in the gate list above, which is how it was
+missed), that "only an intake makes a `StoredClaims`" was false as written (`Deserialize` is a way — the note now
+states the true property), and that the envelope was not bound to the claims (now `env_sha256`, compared). **Not
+verified:** nothing of this is on the wire yet (ANR-1431 is the first caller), and no Postgres-backed store test ran.*

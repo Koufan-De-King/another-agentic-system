@@ -12,7 +12,7 @@
 mod support;
 
 use orch_app::{AppError, ApplyOutcome, Creation, Inbound, NewThread};
-use orch_core::{Input, KnownExtension, Origin, PromptClaims, SignedPrompt, ThreadId, ThreadState};
+use orch_core::{Input, KnownExtension, Origin, SignedPrompt, Source, ThreadId, ThreadState};
 use orch_ports::memory::Call;
 use orch_ports::{AgentError, OutboxPayload, ThreadStore};
 use support::*;
@@ -26,14 +26,22 @@ const ENVELOPE: &str =
 fn signed(envelope: &str) -> SignedPrompt {
     SignedPrompt {
         envelope: envelope.to_owned().into(),
-        claims: Some(PromptClaims {
-            aud: "https://aud.test.invalid".into(),
-            thread: "thread-as-sent".into(),
-            agent: "agent-as-sent".into(),
-            msg: "message-id-as-sent".into(),
-            content_sha256: "content-hash".into(),
-            props_sha256: "props-hash".into(),
-        }),
+        // only an intake makes claims, so a test reads one back the way the store does
+        claims: Some(
+            serde_json::from_value(serde_json::json!({
+                "env_sha256": "iNRoiK7JIHQ1JbrXT5Hrd4_oCobJZQQterTuk6SZSHc",
+                "aud": "https://aud.test.invalid",
+                "thread": "thread-as-sent",
+                "agent": "agent-as-sent",
+                "msg": "message-id-as-sent",
+                "content_sha256": "content-hash",
+                "props_sha256": "props-hash",
+                "sub": "person-1",
+                "azp": "desktop",
+            }))
+            .expect("a stored claim"),
+        ),
+        src: Some(Source::Chat),
     }
 }
 
@@ -113,16 +121,20 @@ async fn the_envelope_rides_the_row_and_the_send_and_is_in_no_event() {
     let run = spawn_dispatcher(&w.app(), fast(), "d1");
     wait_state(&w.app(), &alice(), thread, ThreadState::Done).await;
     run.shutdown().await;
-    let sent: Vec<Option<SignedPrompt>> = w
+    let sent: Vec<(Option<SignedPrompt>, Option<Source>)> = w
         .agent
         .sends()
         .into_iter()
         .filter_map(|call| match call {
-            Call::Send(call) => Some(call.signed_prompt.clone()),
+            Call::Send(call) => Some((call.signed_prompt.clone(), call.src)),
             _ => None,
         })
         .collect();
-    assert_eq!(sent, [Some(signed(ENVELOPE))], "the send carries it");
+    assert_eq!(
+        sent,
+        [(Some(signed(ENVELOPE)), Some(Source::Chat))],
+        "the send carries the prompt and the source it was given"
+    );
 
     // Even after the row was worked: the log still holds nothing of it.
     let export = exported(&w, thread).await;

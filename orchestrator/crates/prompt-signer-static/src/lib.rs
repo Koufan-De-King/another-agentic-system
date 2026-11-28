@@ -23,6 +23,8 @@ use zeroize::Zeroizing;
 
 mod der;
 
+use orch_core::Timestamp;
+
 /// Why a key or a chain could not be read. None of the variants holds a byte of the key, or a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -55,6 +57,8 @@ pub struct StaticPromptSigner {
     pair: Ed25519KeyPair,
     header: Vec<u8>,
     serial: String,
+    /// The leaf's `notAfter`, when this reader could read it: what a statement's `exp` is bounded by.
+    not_after: Option<Timestamp>,
     unavailable: AtomicBool,
     signatures: AtomicU64,
 }
@@ -79,11 +83,13 @@ impl StaticPromptSigner {
             return Err(StaticSignerError::KeyDoesNotMatchLeaf);
         }
         let serial = der::serial_hex(leaf).ok_or(StaticSignerError::LeafNotEd25519)?;
+        let not_after = der::not_after_secs(leaf).and_then(|s| Timestamp::from_second(s).ok());
         let chain: Vec<&[u8]> = chain.iter().map(|c| c.as_slice()).collect();
         Ok(StaticPromptSigner {
             pair,
             header: jws::protected_header(&chain),
             serial,
+            not_after,
             unavailable: AtomicBool::new(false),
             signatures: AtomicU64::new(0),
         })
@@ -141,6 +147,10 @@ impl PromptSigner for StaticPromptSigner {
         } else {
             SignerState::Ready
         }
+    }
+
+    fn not_after(&self) -> Option<Timestamp> {
+        self.not_after
     }
 }
 

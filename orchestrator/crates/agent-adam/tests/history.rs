@@ -26,6 +26,7 @@ fn request(text: &str, message_id: &str, history: Option<ForkHistory>) -> SendRe
         tier_cap: None,
         locale: None,
         pick: None,
+        src: None,
         signed_prompt: None,
     }
 }

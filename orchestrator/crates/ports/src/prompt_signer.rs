@@ -11,6 +11,7 @@
 //! |---|---|
 //! | [`sign`](PromptSigner::sign) | The compact JWS of the payload (attached), its protected header `{"alg":"EdDSA","typ":"prompt-statement/v1","x5c":[leaf, intermediate]}` in RFC 8785 form, signed with the leaf's Ed25519 key. |
 //! | [`state`](PromptSigner::state) | [`SignerState::Ready`], [`SignerState::Renewing`] or [`SignerState::Unavailable`]. |
+//! | [`not_after`](PromptSigner::not_after) | The end of the leaf's validity, or `None`: what bounds the statement's `exp` (a caller refuses to guess one). |
 //!
 //! # What an implementation owes
 //!
@@ -24,7 +25,7 @@
 use std::fmt;
 use std::future::Future;
 
-use orch_core::{Classify, ErrorClass};
+use orch_core::{Classify, ErrorClass, Timestamp};
 pub use orch_prompt_statement::AttestedPayload;
 
 /// Whether a signer can sign now.
@@ -109,6 +110,17 @@ pub trait PromptSigner: Send + Sync + 'static {
 
     /// Whether it can sign now.
     fn state(&self) -> SignerState;
+
+    /// The end of the leaf certificate's validity, when it has one: the value a statement's `exp` is
+    /// bounded by (`min(iat + 24 h, not_after)`, [`statement_exp_of`](orch_prompt_statement::statement_exp_of)).
+    ///
+    /// `None` for a signer whose certificate has no readable end. **A caller then refuses to build a
+    /// statement** rather than guess an `exp`: [`NoPromptSigner`] reports none, and so must any
+    /// implementation that cannot say. **The caller bounds `exp` with
+    /// [`statement_exp_of`](orch_prompt_statement::statement_exp_of), the one enforced rule** (a signer
+    /// that reports no end is refused by it); nothing checks that a payload a signer is handed obeys
+    /// its own report.
+    fn not_after(&self) -> Option<Timestamp>;
 }
 
 /// The signer of a deployment that configured none (ADR 0087): signing is off, it is always
@@ -130,5 +142,30 @@ impl PromptSigner for NoPromptSigner {
 
     fn state(&self) -> SignerState {
         SignerState::Unavailable
+    }
+
+    /// None: it has no certificate, so nothing bounds a statement's `exp` and a caller builds none.
+    fn not_after(&self) -> Option<Timestamp> {
+        None
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn no_prompt_signer_refuses_everything_and_reports_no_end() {
+        let signer = NoPromptSigner;
+        assert_eq!(signer.state(), SignerState::Unavailable);
+        // No certificate, so nothing bounds a statement's `exp`: a caller refuses to build one
+        // (`orch_prompt_statement::statement_exp_of` answers `NoExpiry`) rather than guess.
+        assert_eq!(signer.not_after(), None);
+        let payload = crate::testkit::prompt_signer::payload(1);
+        assert!(matches!(
+            signer.sign(&payload).await,
+            Err(SignerError::Unavailable { .. })
+        ));
     }
 }

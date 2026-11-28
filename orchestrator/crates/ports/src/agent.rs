@@ -391,11 +391,18 @@ pub struct SendRequest {
     pub locale: Option<orch_core::LocaleHint>,
     /// The model and reasoning effort picked for the message (ADR 0086), checked against the live card before anything is written, and carried as the tier is.
     pub pick: Option<orch_core::ModelPick>,
+    /// What started the run the statement is for (ADR 0087's `src`): the same value the message's
+    /// [`SignedPrompt`](orch_core::SignedPrompt) carries, so that a caller building the statement
+    /// reads it here. `Some` for a request that carries a person's prompt — `chat` and `resume`
+    /// today; `mcp`, `schedule` and `webhook` when a route starts to name them; `None` for the
+    /// orchestrator's own words (a rework, an ask, a verifier), which carry no prompt and no
+    /// statement. It is **never a default**: every caller says which it is.
+    pub src: Option<orch_prompt_statement::Source>,
     /// The person's signed prompt for the message (ADR 0087, decision 2): the compact JWS their
     /// app sent, checked for presence at intake and passed on **byte for byte** — never decoded,
     /// re-encoded or verified here — with the claims computed at intake, when the route could say
     /// them ([`SignedPrompt::claims`](orch_core::SignedPrompt::claims)). The cloud path's statement
-    /// (ANR-903) is made from it, and nothing of it is stored in the log. `None` for a message that
+    /// is made from it, and nothing of it is stored in the log. `None` for a message that
     /// carries none and for the orchestrator's own messages (a rework, an ask, the verifier).
     pub signed_prompt: Option<orch_core::SignedPrompt>,
 }
@@ -423,6 +430,7 @@ impl fmt::Debug for SendRequest {
             .field("tier_cap", &self.tier_cap)
             .field("locale", &self.locale)
             .field("pick", &self.pick)
+            .field("src", &self.src)
             .field("signed_prompt", &self.signed_prompt)
             .finish()
     }
@@ -768,16 +776,22 @@ mod tests {
             tier_cap: None,
             locale: None,
             pick: None,
+            src: Some(orch_prompt_statement::Source::Chat),
             signed_prompt: Some(orch_core::SignedPrompt {
                 envelope: envelope.to_owned().into(),
-                claims: Some(orch_core::PromptClaims {
-                    aud: "https://aud.test.invalid".into(),
-                    thread: "thread-as-sent".into(),
-                    agent: "agent-as-sent".into(),
-                    msg: "message-id-as-sent".into(),
-                    content_sha256: "content-hash".into(),
-                    props_sha256: "props-hash".into(),
-                }),
+                claims: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "env_sha256": "env-hash",
+                        "aud": "https://aud.test.invalid",
+                        "thread": "thread-as-sent",
+                        "agent": "agent-as-sent",
+                        "msg": "message-id-as-sent",
+                        "content_sha256": "content-hash",
+                        "props_sha256": "props-hash",
+                    }))
+                    .expect("a stored claim"),
+                ),
+                src: Some(orch_prompt_statement::Source::Chat),
             }),
         };
         let text = format!("{request:?}");
@@ -787,6 +801,7 @@ mod tests {
             "thread-as-sent",
             "agent-as-sent",
             "message-id-as-sent",
+            "env-hash",
             "content-hash",
             "props-hash",
         ] {
@@ -798,6 +813,7 @@ mod tests {
             "{text}"
         );
         let none = SendRequest {
+            src: None,
             signed_prompt: None,
             ..request
         };
@@ -830,6 +846,7 @@ mod tests {
             tier_cap: None,
             locale: None,
             pick: None,
+            src: None,
             signed_prompt: None,
         };
         let text = format!("{request:?}");

@@ -397,6 +397,15 @@ impl SignedSource {
             SignedSource::Resume { interrupt_id, .. } => interrupt_id,
         }
     }
+
+    /// What started the run (ADR 0087's `src`): a new message is `chat`, an answer is `resume`. It
+    /// is kept with the envelope so the send path never guesses it.
+    pub fn src(&self) -> orch_core::Source {
+        match self {
+            SignedSource::Message { .. } => orch_core::Source::Chat,
+            SignedSource::Resume { .. } => orch_core::Source::Resume,
+        }
+    }
 }
 
 /// The thread id of a request, as a core id. Not a UUID is a 400.
@@ -601,8 +610,23 @@ pub fn translate_with_warnings(
         }
     }
 
-    // No claims yet: they are made of the request as it arrived, which this crate does not see.
-    let signed_prompt = signed_prompt.map(SignedPrompt::envelope_only);
+    // No claims yet: they are made of the request as it arrived, which this crate does not see. The
+    // source it does see (a new message or an answer), and keeps with the envelope so nothing
+    // downstream has to guess it (ADR 0087, ANR-1429).
+    //
+    // The `_` arm is unreachable: `signed_prompt` is only ever set from the first new user message,
+    // and `signed_source` is `Some` exactly when there is one, so an envelope with no source cannot
+    // happen here. An envelope is never dropped silently.
+    let signed_prompt = match (signed_prompt, &signed_source) {
+        (Some(envelope), Some(source)) => Some(SignedPrompt::envelope_only(envelope, source.src())),
+        (envelope, source) => {
+            debug_assert!(
+                envelope.is_none() || source.is_some(),
+                "an envelope with no signed source was dropped"
+            );
+            None
+        }
+    };
     let user = thread.user().clone();
     let run_id = Some(input.run_id.to_string());
     if let Some(mut action) = action {

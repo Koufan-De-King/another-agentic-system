@@ -41,7 +41,8 @@ pub type Ports = PortSet<
 /// `HeaderAuth` reads `X-Auth-Request-Email` and ignores the bearer; here a **`Bearer` token names
 /// the client** the request comes from, which no real credential does: the production JWT adapter
 /// reads that from `azp`/`client_id`, and only a test can set one through this harness. A request
-/// with no bearer names no client (`None`), exactly as the proxy header does.
+/// with no bearer names no client (`None`), exactly as the proxy header does. The subject is
+/// [`SUBJECT`] for every request, as a token of a real issuer would name one.
 #[derive(Debug, Clone, Default)]
 pub struct TestAuth {
     inner: HeaderAuth,
@@ -65,6 +66,11 @@ impl TestAuth {
 /// `client_id`.
 pub const NO_CLIENT: &str = "test:no-client";
 
+/// The token's subject every request of the harness carries: the statement's `sub` (ADR 0087), an
+/// opaque id and **never** the e-mail. A real credential's comes from its `sub` claim; this harness
+/// has one subject for every request.
+pub const SUBJECT: &str = "person-1";
+
 impl Authenticator for TestAuth {
     async fn authenticate(&self, credentials: &Credentials<'_>) -> Result<Principal, AuthError> {
         let mut principal = self.inner.authenticate(credentials).await?;
@@ -73,6 +79,7 @@ impl Authenticator for TestAuth {
             Some(token) => Some(token.to_owned()),
             None => None,
         };
+        principal.subject = Some(SUBJECT.to_owned());
         Ok(principal)
     }
 }

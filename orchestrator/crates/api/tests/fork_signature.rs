@@ -372,7 +372,10 @@ async fn a_signed_fork_and_edit_are_accepted_and_the_envelope_reaches_the_delega
     let fork_id = ThreadId(Uuid::parse_str(&fork).unwrap());
     assert_eq!(
         h.delegated_envelope(fork_id).await,
-        Some(Some(SignedPrompt::envelope_only(ENVELOPE.to_owned()))),
+        Some(Some(SignedPrompt::envelope_only(
+            ENVELOPE.to_owned(),
+            orch_core::Source::Chat
+        ))),
         "the envelope did not reach the delegation"
     );
 
@@ -389,7 +392,10 @@ async fn a_signed_fork_and_edit_are_accepted_and_the_envelope_reaches_the_delega
     let edit_id = ThreadId(Uuid::parse_str(&edit).unwrap());
     assert_eq!(
         h.delegated_envelope(edit_id).await,
-        Some(Some(SignedPrompt::envelope_only(ENVELOPE.to_owned()))),
+        Some(Some(SignedPrompt::envelope_only(
+            ENVELOPE.to_owned(),
+            orch_core::Source::Chat
+        ))),
         "an edit's envelope did not reach the delegation"
     );
 

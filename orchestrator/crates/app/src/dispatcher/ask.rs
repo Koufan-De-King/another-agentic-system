@@ -694,6 +694,8 @@ impl<P: Ports, B: RunBindings> Dispatcher<P, B> {
             tier_cap: plain_cap(tier, a.tier_cap),
             locale: None,
             pick: None,
+            // the orchestrator's own words: no prompt, no statement
+            src: None,
             signed_prompt: None,
         };
         self.app

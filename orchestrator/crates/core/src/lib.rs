@@ -153,7 +153,7 @@ pub use pricing::{
     Micros, ModelKey, ModelPrice, PriceTable, PriceTableError, PriceTableId, PricedModel,
     PricedMonth, PricedSandbox, PricedTotal, SandboxPrice, Unpriced, UnpricedSummary, price_month,
 };
-pub use prompt_signature::{PromptClaims, PromptSignature, SignedPrompt};
+pub use prompt_signature::{PromptSignature, SignedPrompt, Source, StoredClaims};
 pub use rank::{MAX_RANK_LEN, RankError, between, is_valid_rank, spread};
 pub use reasoning::{AgentReasoningData, MAX_REASONING_BYTES, bound_reasoning};
 pub use redact::{REDACTED, is_secret_key, redact_text, redact_value};

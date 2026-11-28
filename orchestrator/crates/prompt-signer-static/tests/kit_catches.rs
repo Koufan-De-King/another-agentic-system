@@ -1,4 +1,4 @@
-//! The testkit catches what it claims to: six signers, each wrapping the static one and breaking **one** rule of the
+//! The testkit catches what it claims to: seven signers, each wrapping the static one and breaking **one** rule of the
 //! port, and each fails the case of that rule. A case that passed a broken signer would be a check that checks nothing.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
@@ -25,6 +25,8 @@ enum Break {
     LiesAboutItsState,
     /// It ignores being made unavailable.
     SignsWhenUnavailable,
+    /// It reports an end one second after the leaf's: the `exp` it bounds is one no verifier accepts.
+    WrongEnd,
     /// Nothing: the control.
     Nothing,
 }
@@ -70,7 +72,10 @@ impl PromptSigner for Broken {
                 let mut first = self.first.lock().unwrap();
                 return Ok(first.get_or_insert(good).clone());
             }
-            Break::LiesAboutItsState | Break::SignsWhenUnavailable | Break::Nothing => {}
+            Break::LiesAboutItsState
+            | Break::SignsWhenUnavailable
+            | Break::WrongEnd
+            | Break::Nothing => {}
         }
         Ok(SignedStatement::new(parts.join(".")))
     }
@@ -80,6 +85,16 @@ impl PromptSigner for Broken {
             // says unavailable while it signs; and, made unavailable, says so while it still signs
             Break::LiesAboutItsState | Break::SignsWhenUnavailable => SignerState::Unavailable,
             _ => self.inner.state(),
+        }
+    }
+
+    fn not_after(&self) -> Option<orch_core::Timestamp> {
+        match self.how {
+            Break::WrongEnd => self
+                .inner
+                .not_after()
+                .and_then(|end| orch_core::Timestamp::from_second(end.as_second() + 1).ok()),
+            _ => self.inner.not_after(),
         }
     }
 }
@@ -137,6 +152,12 @@ async fn a_signer_that_signs_while_unavailable_fails_the_refusal_case() {
         .await;
 }
 
+#[tokio::test]
+#[should_panic(expected = "the signer reports the leaf's own notAfter")]
+async fn a_signer_that_reports_another_end_fails_the_exp_case() {
+    kit::the_exp_is_the_leafs_not_after(broken(Break::WrongEnd)).await;
+}
+
 /// And the wrapper with nothing broken passes every case, so each failure above is the break's.
 #[tokio::test]
 async fn the_wrapper_with_nothing_broken_passes_every_case() {
@@ -145,5 +166,6 @@ async fn the_wrapper_with_nothing_broken_passes_every_case() {
     kit::the_signature_verifies_under_the_leaf_key(broken(Break::Nothing)).await;
     kit::each_payload_gets_its_own_statement(broken(Break::Nothing)).await;
     kit::a_signer_that_signs_is_not_unavailable(broken(Break::Nothing)).await;
+    kit::the_exp_is_the_leafs_not_after(broken(Break::Nothing)).await;
     kit::an_unavailable_signer_refuses_and_says_so(broken(Break::Nothing), take_down).await;
 }

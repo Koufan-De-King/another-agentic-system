@@ -1367,6 +1367,9 @@ impl<P: Ports, B: RunBindings> Dispatcher<P, B> {
             // plain message
             locale,
             pick,
+            // what started the run, as the prompt stored it (ADR 0087): `None` for the
+            // orchestrator's own words, which carry no statement
+            src: signed_prompt.as_ref().and_then(|p| p.src),
             // the person's envelope, as the row holds it (ADR 0087): byte for byte, never decoded.
             // Cloned because the row's copy is what an adoption hands the core.
             signed_prompt: signed_prompt.clone(),
@@ -1765,6 +1768,8 @@ impl<P: Ports, B: RunBindings> Dispatcher<P, B> {
             // the language of the screen the message came from, as the row holds it (ADR 0085)
             locale,
             pick,
+            // what started the run, as the prompt stored it (ADR 0087)
+            src: signed_prompt.as_ref().and_then(|p| p.src),
             // the person's envelope, as the row holds it (ADR 0087): byte for byte
             signed_prompt,
         };

@@ -2944,14 +2944,21 @@ pub async fn steer_rows_claim_beside_an_inflight_delegate<S: ThreadStore>(store:
 fn signed_prompt(envelope: &str) -> orch_core::SignedPrompt {
     orch_core::SignedPrompt {
         envelope: envelope.to_owned().into(),
-        claims: Some(orch_core::PromptClaims {
-            aud: "https://api.test.invalid".to_owned(),
-            thread: "thread-as-sent".to_owned(),
-            agent: "agent-as-sent".to_owned(),
-            msg: "message-id-as-sent".to_owned(),
-            content_sha256: "K8rpkPgbh7xKFEA3Gls76MNqPvNQeKp1OnLWUgCDNj4".to_owned(),
-            props_sha256: "RBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o".to_owned(),
-        }),
+        claims: Some(
+            serde_json::from_value(serde_json::json!({
+                "env_sha256": "iNRoiK7JIHQ1JbrXT5Hrd4_oCobJZQQterTuk6SZSHc",
+                "aud": "https://api.test.invalid",
+                "thread": "thread-as-sent",
+                "agent": "agent-as-sent",
+                "msg": "message-id-as-sent",
+                "content_sha256": "K8rpkPgbh7xKFEA3Gls76MNqPvNQeKp1OnLWUgCDNj4",
+                "props_sha256": "RBNvo1WzZ4oRRq0W9-hknpT7T8If536DEMBg9hyq_4o",
+                "sub": "person-1",
+                "azp": "desktop",
+            }))
+            .expect("a stored claim"),
+        ),
+        src: Some(orch_core::Source::Chat),
     }
 }
 

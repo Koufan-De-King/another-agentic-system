@@ -901,6 +901,7 @@ async fn a_request_that_reached_the_verifier_before_the_crash_is_found_not_resen
             tier_cap: None,
             locale: None,
             pick: None,
+            src: None,
             signed_prompt: None,
         },
     )
@@ -1015,6 +1016,7 @@ async fn sent_and_forgotten(w: &World, _t: &ThreadRecord, row: &OutboxItem) {
             tier_cap: None,
             locale: None,
             pick: None,
+            src: None,
             signed_prompt: None,
         },
     )

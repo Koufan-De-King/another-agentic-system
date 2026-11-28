@@ -131,6 +131,8 @@ impl TokenTable {
                     expires_at: None,
                     // A static token names no OAuth client (ADR 0087): it is not a signing client's.
                     client_id: None,
+                    // ... and no token subject: it is not a token, so no statement names it.
+                    subject: None,
                 },
                 digest,
             });

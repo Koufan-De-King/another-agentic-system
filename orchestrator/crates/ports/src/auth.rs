@@ -134,6 +134,16 @@ pub struct Principal {
     /// a token a signing client's (it fails closed), which a `None` must not be — that is the whole
     /// difference between "the token says nothing" and "there is no token".
     pub client_id: Option<String>,
+    /// The token's `sub` claim when it has one (ADR 0087's statement member of the same name): an
+    /// opaque subject the issuer assigned, and **never** [`Principal::user`], which is the owner key
+    /// and normally the e-mail. A statement's `sub` names the person to the verifier behind the model
+    /// gateway, so sending the e-mail there would hand it a personal datum it does not need; when the
+    /// credential has no `sub` this is `None` and no statement is attested, rather than a fallback.
+    ///
+    /// `None` for a credential that has no token subject: the proxy header, an MCP static token,
+    /// [`Principal::of`]. It is not the same as a token whose `sub` is absent in a way an
+    /// implementation did not read: an authenticator that reads tokens fills it.
+    pub subject: Option<String>,
 }
 
 impl Principal {
@@ -147,6 +157,7 @@ impl Principal {
             roles: BTreeSet::new(),
             expires_at: None,
             client_id: None,
+            subject: None,
         }
     }
 }

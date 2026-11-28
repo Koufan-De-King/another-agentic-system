@@ -84,6 +84,7 @@ async fn the_link_is_in_the_message_and_in_no_log_line() {
         tier_cap: None,
         locale: None,
         pick: None,
+        src: None,
         signed_prompt: None,
     };
     let shown = format!("{req:?}");

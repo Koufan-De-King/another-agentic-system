@@ -162,6 +162,7 @@ mod tests {
             tier_cap: None,
             locale: None,
             pick,
+            src: None,
             signed_prompt: None,
         }
     }

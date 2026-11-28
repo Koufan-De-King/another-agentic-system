@@ -433,6 +433,7 @@ macro_rules! prompt_signer_conformance {
             the_signature_verifies_under_the_leaf_key
             each_payload_gets_its_own_statement
             a_signer_that_signs_is_not_unavailable
+            the_exp_is_the_leafs_not_after
         );
         #[tokio::test]
         async fn an_unavailable_signer_refuses_and_says_so() {

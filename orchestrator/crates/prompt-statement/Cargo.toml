@@ -12,6 +12,8 @@ readme = "README.md"
 base64.workspace = true
 # ECMAScript's printing of a number, which RFC 8785 requires; already in the lock through adam-a2a.
 ryu-js.workspace = true
+# The claims a store reads back and the `Source` a stored prompt keeps (`Deserialize`/`Serialize`).
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true

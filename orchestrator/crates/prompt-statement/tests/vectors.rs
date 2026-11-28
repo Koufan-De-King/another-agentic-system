@@ -111,7 +111,9 @@ fn the_user_member_of_v3a_is_the_vectors() {
 #[test]
 fn the_statement_for_v2s_input_is_v2s_payload_byte_for_byte() {
     let v = vectors();
-    let attested = v2_statement(&v).attest(Some(&v3a_received(&v))).unwrap();
+    let attested = v2_statement(&v)
+        .attest(Some(&v3a_received(&v)), Some(s(&v["v3a"]["envelope"])))
+        .unwrap();
     assert_eq!(
         std::str::from_utf8(attested.as_bytes()).unwrap(),
         s(&v["v2"]["payload_jcs"])
@@ -151,7 +153,9 @@ fn the_protected_header_and_signing_input_are_the_ones_v2_was_signed_over() {
     let header_value: Value = serde_json::from_slice(&header).unwrap();
     assert_eq!(header_value["typ"], STATEMENT_TYP);
 
-    let attested = v2_statement(&v).attest(Some(&v3a_received(&v))).unwrap();
+    let attested = v2_statement(&v)
+        .attest(Some(&v3a_received(&v)), Some(s(&v["v3a"]["envelope"])))
+        .unwrap();
     let input = jws::signing_input(&header, &attested);
     let statement = s(&v["v2"]["statement"]);
     let (signed_part, signature) = statement.rsplit_once('.').unwrap();

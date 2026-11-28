@@ -373,6 +373,7 @@ fn row3b_the_next_job_keeps_the_gate_and_the_verification_count_and_clears_the_r
                 // ADR 0087: the signature of a held message is the job's: the next job has none
                 after_stop_signed_prompt: Some(SignedPrompt::envelope_only(
                     "eyJhbGciOiJFZERTQSJ9..c2ln".to_owned(),
+                    Source::Chat,
                 )),
                 route: None,
                 after_stop_locale: None,

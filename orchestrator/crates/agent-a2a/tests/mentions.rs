@@ -82,6 +82,7 @@ fn request(fake: &FakeAgent, mentions: Vec<MentionInfo>) -> SendRequest {
         tier_cap: None,
         locale: None,
         pick: None,
+        src: None,
         signed_prompt: None,
     }
 }

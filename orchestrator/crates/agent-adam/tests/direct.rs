@@ -87,6 +87,7 @@ fn echo_request() -> SendRequest {
         tier_cap: None,
         locale: None,
         pick: None,
+        src: None,
         signed_prompt: None,
     }
 }

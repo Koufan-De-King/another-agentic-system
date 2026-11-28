@@ -69,6 +69,7 @@ fn request(fake: &FakeAgent, pick: Option<ModelPick>) -> SendRequest {
         tier_cap: None,
         locale: None,
         pick,
+        src: None,
         signed_prompt: None,
     }
 }

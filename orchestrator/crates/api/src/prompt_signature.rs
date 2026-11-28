@@ -2,9 +2,9 @@
 //! route that writes a person's words: the AG-UI run (`orch-surface-agui`), `startChildSession` and
 //! `forkThread`.
 
-use orch_core::PromptClaims;
+use orch_core::StoredClaims;
 use orch_ports::Principal;
-use orch_prompt_statement::{MAX_ENVELOPE_LEN, Received, UserClaims};
+use orch_prompt_statement::{MAX_ENVELOPE_LEN, Received};
 
 use crate::Problem;
 
@@ -53,25 +53,16 @@ pub fn check_prompt_signature<'a>(
 }
 
 /// The claims kept beside a person's envelope (ADR 0087, decision 2), from the request **as it
-/// arrived** ([`Received`]) and the deployment's configured public origin `aud`. The members and
-/// their hashes are `orch-prompt-statement`'s [`UserClaims::from_request`], so that intake and the
-/// statement cannot hash differently. `env_sha256` is not kept: it is a function of the envelope.
-pub fn prompt_claims(aud: &str, received: &Received<'_>, envelope: &str) -> PromptClaims {
-    let UserClaims {
-        env_sha256: _,
-        aud,
-        thread,
-        agent,
-        msg,
-        content_sha256,
-        props_sha256,
-    } = UserClaims::from_request(aud, received, envelope);
-    PromptClaims {
-        aud,
-        thread,
-        agent,
-        msg,
-        content_sha256,
-        props_sha256,
-    }
+/// arrived** ([`Received`]), the envelope it carried, the deployment's configured public origin
+/// `aud`, and the credential's `sub` and `azp`. It is [`StoredClaims::from_request`], the one place
+/// they are computed, so that intake and the statement cannot hash differently. `env_sha256` is
+/// kept with them, and is what binds them to that one envelope.
+pub fn prompt_claims(
+    aud: &str,
+    received: &Received<'_>,
+    envelope: &str,
+    sub: Option<&str>,
+    azp: Option<&str>,
+) -> StoredClaims {
+    StoredClaims::from_request(aud, received, envelope, sub, azp)
 }

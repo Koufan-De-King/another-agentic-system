@@ -789,7 +789,9 @@ pub(crate) async fn start_child_session<P: Ports>(
             // No claims: the contract does not say what a helper start signs (no message id, no
             // `content`, no `forwardedProps`), so none is made up (ADR 0087). It is signed and not
             // verifiable until it does.
-            .map(|envelope| orch_core::SignedPrompt::envelope_only(envelope.to_owned()));
+            .map(|envelope| {
+                orch_core::SignedPrompt::envelope_only(envelope.to_owned(), orch_core::Source::Chat)
+            });
     state
         .app
         .start_child_session(
@@ -999,9 +1001,12 @@ impl ForkBody {
                         tier,
                         locale,
                         pick,
-                        signed_prompt: self
-                            .prompt_signature
-                            .map(orch_core::SignedPrompt::envelope_only),
+                        signed_prompt: self.prompt_signature.map(|envelope| {
+                            orch_core::SignedPrompt::envelope_only(
+                                envelope,
+                                orch_core::Source::Chat,
+                            )
+                        }),
                     }),
                 }
             }
@@ -1014,9 +1019,9 @@ impl ForkBody {
                 tier,
                 locale,
                 pick,
-                signed_prompt: self
-                    .prompt_signature
-                    .map(orch_core::SignedPrompt::envelope_only),
+                signed_prompt: self.prompt_signature.map(|envelope| {
+                    orch_core::SignedPrompt::envelope_only(envelope, orch_core::Source::Chat)
+                }),
             },
             (Some(_), Some(_)) => {
                 return Err(Problem::bad_request("give `after` or `replace`, not both"));

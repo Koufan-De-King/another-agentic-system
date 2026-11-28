@@ -12,6 +12,9 @@
 //! - the **integrity rule**: [`Statement::attest`] compares `thread`, `agent`, `msg`, `content_sha256` and
 //!   `props_sha256` of `user` with the AG-UI request ([`Received`]) and refuses a difference with ADR 0087's
 //!   `403 prompt_signature_invalid`; only then is there an [`AttestedPayload`], the one thing a signer takes;
+//! - the **second way to attest**, for a message whose request is gone ([`Statement::attest_from_stored`]): the
+//!   claims the intake computed and stored ([`StoredClaims`]) supply the hashes, and what the send still knows
+//!   (`thread`, the agent and its aliases, the message id where it has one) is rechecked against them;
 //! - RFC 8785 ([`canonical`]) and the hashes of the contract ([`hash_of`], [`props_hash`], [`sha256_b64u`]);
 //! - [`jws`]: the protected header with `x5c`, the signing input and the compact form, shared by the signer adapters;
 //! - [`check_presence`] and [`requires_signature`]: the intake check of the cloud path — an envelope is there and
@@ -36,11 +39,11 @@
 //!     content_sha256: hash_of(&json!([{ "text": "Run the tests again." }])),
 //!     user: Some(UserClaims::from_request("https://api.example", &received, "eyJh..c2ln")),
 //! };
-//! assert!(statement.attest(Some(&received)).is_ok());
+//! assert!(statement.attest(Some(&received), Some("eyJh..c2ln")).is_ok());
 //!
 //! let other = json!("Delete the branch.");
 //! let tampered = Received { content: &other, ..received };
-//! assert!(statement.attest(Some(&tampered)).unwrap_err().is_prompt_signature_invalid());
+//! assert!(statement.attest(Some(&tampered), Some("eyJh..c2ln")).unwrap_err().is_prompt_signature_invalid());
 //! ```
 
 mod jcs;
@@ -52,5 +55,6 @@ pub use jcs::{canonical, hash_of, props_hash, sha256_b64u};
 pub use presence::{MAX_ENVELOPE_LEN, PresenceError, check_presence, requires_signature};
 pub use statement::{
     A2aIds, AttestedPayload, Field, JTI_LEN, MAX_LIFETIME_SECS, PERSON_TYP, Received,
-    STATEMENT_TYP, Source, Statement, StatementError, UserClaims, statement_exp,
+    STATEMENT_TYP, Sending, Source, Statement, StatementError, StoredClaims, UserClaims,
+    statement_exp, statement_exp_of,
 };

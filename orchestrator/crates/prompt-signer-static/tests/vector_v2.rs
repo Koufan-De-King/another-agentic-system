@@ -56,10 +56,17 @@ async fn the_statement_for_v2s_input_signed_with_v1s_leaf_is_v2() {
             s(&v["v3a"]["envelope"]),
         )),
     };
-    let payload = statement.attest(Some(&received)).unwrap();
+    let payload = statement
+        .attest(Some(&received), Some(s(&v["v3a"]["envelope"])))
+        .unwrap();
 
     let signer = support::signer();
     assert_eq!(signer.state(), SignerState::Ready);
+    // The leaf's end of validity, as the port reports it: what a statement's `exp` is bounded by.
+    assert_eq!(
+        signer.not_after().map(|end| end.as_second()),
+        Some(v["v2_leaf_validity"]["not_after"].as_u64().unwrap() as i64)
+    );
     let signed = signer.sign(&payload).await.unwrap();
     assert_eq!(signed.as_str(), s(&v["v2"]["statement"]));
     assert_eq!(signer.leaf_serial(), "1001");

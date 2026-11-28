@@ -269,6 +269,8 @@ impl<P: Ports, B: RunBindings> Dispatcher<P, B> {
             tier_cap: None,
             locale: None,
             pick: None,
+            // the orchestrator's own words: no prompt, no statement
+            src: None,
             signed_prompt: None,
         };
         self.app.record_agent_build(v.thread, &v.endpoint).await;

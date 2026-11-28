@@ -18,8 +18,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use orch_core::{Classify, ErrorClass};
 use orch_prompt_statement::{
-    A2aIds, AttestedPayload, JTI_LEN, Received, STATEMENT_TYP, Source, Statement, UserClaims,
-    canonical, hash_of,
+    A2aIds, AttestedPayload, JTI_LEN, Received, STATEMENT_TYP, Source, Statement, StatementError,
+    UserClaims, canonical, hash_of, statement_exp_of,
 };
 use serde_json::{Value, json};
 
@@ -36,11 +36,34 @@ async fn within<T>(fut: impl Future<Output = T>) -> T {
         .expect("the case took more than 20 seconds")
 }
 
+/// The envelope the conformance payloads are bound to: three parts, a detached payload.
+const ENVELOPE: &str = "eyJhbGciOiJFZERTQSJ9..c2ln";
+
 /// A payload the integrity rule passed: statement `n`, with a person's `user` bound to its request.
 pub fn payload(n: u8) -> AttestedPayload {
+    let (content, props, msg) = parts_of(n);
+    let received = Received {
+        thread: "thread-conformance",
+        agent: "adam",
+        msg: &msg,
+        content: &content,
+        forwarded_props: Some(&props),
+    };
+    statement(n)
+        .attest(Some(&received), Some(ENVELOPE))
+        .expect("the conformance payload is attested")
+}
+
+/// The content, the props and the message id of statement `n`, as its request holds them.
+fn parts_of(n: u8) -> (Value, Value, String) {
     let content = json!([{ "type": "text", "text": format!("prompt number {n}, déjà vu 🙂") }]);
     let props = json!({ "vymalo": { "accessTier": "read" }, "maxTurns": n, "temperature": 0.25 });
-    let msg = format!("msg-{n}");
+    (content, props, format!("msg-{n}"))
+}
+
+/// Statement `n` as the conformance payload builds it, before it is attested.
+fn statement(n: u8) -> Statement {
+    let (content, props, msg) = parts_of(n);
     let received = Received {
         thread: "thread-conformance",
         agent: "adam",
@@ -66,11 +89,9 @@ pub fn payload(n: u8) -> AttestedPayload {
         user: Some(UserClaims::from_request(
             "https://api.test.invalid",
             &received,
-            "eyJhbGciOiJFZERTQSJ9..c2ln",
+            ENVELOPE,
         )),
     }
-    .attest(Some(&received))
-    .expect("the conformance payload is attested")
 }
 
 /// The three parts of a compact JWS, decoded: header bytes, payload bytes, signature bytes, and the signing input.
@@ -240,4 +261,165 @@ pub async fn an_unavailable_signer_refuses_and_says_so<S: PromptSigner>(
         assert_eq!(error.class(), ErrorClass::Transient);
     })
     .await;
+}
+
+/// The statement's `exp` is the leaf's `notAfter`, never a guess: a signer that reports one signs a statement whose
+/// `exp` is exactly it (when the 24 hour cap does not bind first) **and reports the end of the certificate it signs
+/// with** — a signer that reported another end would bound `exp` with it, and the verifier must refuse the statement.
+/// A signer that reports none makes the caller **refuse** to build a statement.
+pub async fn the_exp_is_the_leafs_not_after<S: PromptSigner>(signer: S) {
+    within(async {
+        match signer.not_after() {
+            Some(not_after) => {
+                let not_after = u64::try_from(not_after.as_second())
+                    .expect("the conformance leaf ends after 1970");
+                // An `iat` early enough that `iat + 24 h` is after the leaf's end: `exp` is the end.
+                let iat = not_after.saturating_sub(60);
+                let exp = statement_exp_of(iat, Some(not_after))
+                    .expect("a signer that reports a notAfter bounds exp");
+                assert_eq!(exp, not_after, "exp is the leaf's end, not a guess");
+                let (content, props, msg) = parts_of(8);
+                let received = Received {
+                    thread: "thread-conformance",
+                    agent: "adam",
+                    msg: &msg,
+                    content: &content,
+                    forwarded_props: Some(&props),
+                };
+                let statement = Statement {
+                    iat,
+                    exp,
+                    ..statement(8)
+                };
+                let payload = statement
+                    .attest(Some(&received), Some(ENVELOPE))
+                    .expect("the statement of the leaf's end is attested");
+                let signed = sign(&signer, &payload).await;
+                let parts = parts(&signed);
+                let value: Value =
+                    serde_json::from_slice(&parts.payload).expect("the attached payload is JSON");
+                assert_eq!(value["exp"].as_u64(), Some(not_after), "{value}");
+                // The end it reports is the leaf's own: the certificate in the statement it just signed.
+                let leaf = x5c(&parts.header).remove(0);
+                let leaf_end = leaf_not_after(&leaf).expect("the leaf's end is readable");
+                assert_eq!(
+                    i64::try_from(not_after).unwrap(),
+                    leaf_end,
+                    "the signer reports the leaf's own notAfter"
+                );
+            }
+            None => {
+                // No end to bound `exp` with: the caller refuses, rather than guessing one.
+                assert_eq!(
+                    statement_exp_of(1_795_000_000, None),
+                    Err(StatementError::NoExpiry)
+                );
+                assert!(signer.not_after().is_none());
+            }
+        }
+    })
+    .await;
+}
+
+/// The leaf certificate's end of validity (`tbsCertificate.validity.notAfter`), as whole seconds since the Unix
+/// epoch. A reader of the few DER shapes on that path, **independent of any adapter's**: it is how this case sees a
+/// signer that reports an end its own certificate does not have. Not an X.509 parser: the chain is the verifier's.
+fn leaf_not_after(cert: &[u8]) -> Option<i64> {
+    let (0x30, certificate, _) = tlv(cert)? else {
+        return None;
+    };
+    let (0x30, tbs, _) = tlv(certificate)? else {
+        return None;
+    };
+    // `version [0] EXPLICIT` is optional (v1 certificates have none), then the serial number.
+    let (tag, _, mut rest) = tlv(tbs)?;
+    if tag == 0xa0 {
+        let (0x02, _, after) = tlv(rest)? else {
+            return None;
+        };
+        rest = after;
+    } else if tag != 0x02 {
+        return None;
+    }
+    let (0x30, _, after) = tlv(rest)? else {
+        return None; // signature (AlgorithmIdentifier)
+    };
+    let (0x30, _, after) = tlv(after)? else {
+        return None; // issuer
+    };
+    let (0x30, validity, _) = tlv(after)? else {
+        return None;
+    };
+    let (_, _, after) = tlv(validity)?; // notBefore
+    let (tag, time, _) = tlv(after)?; // notAfter
+    time_secs(tag, time)
+}
+
+/// One X.509 `Time` (`UTCTime` or `GeneralizedTime`) as whole seconds since the Unix epoch. Only the `Z`-terminated
+/// forms are read.
+fn time_secs(tag: u8, bytes: &[u8]) -> Option<i64> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let digits = text.strip_suffix('Z')?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match tag {
+        // UTCTime: YYMMDDHHMMSSZ; 50..=99 is the 20th century, 00..=49 the 21st (RFC 5280 §4.1.2.5.1).
+        0x17 if digits.len() == 12 => {
+            let yy: i64 = digits.get(0..2)?.parse().ok()?;
+            let year = if yy >= 50 { 1900 + yy } else { 2000 + yy };
+            from_parts(year, digits.get(2..)?)
+        }
+        // GeneralizedTime: YYYYMMDDHHMMSSZ.
+        0x18 if digits.len() == 14 => {
+            let year: i64 = digits.get(0..4)?.parse().ok()?;
+            from_parts(year, digits.get(4..)?)
+        }
+        _ => None,
+    }
+}
+
+/// `MMDDHHMMSS` of `year` as seconds since the epoch (proleptic Gregorian, Howard Hinnant's days-from-civil).
+fn from_parts(year: i64, rest: &str) -> Option<i64> {
+    let field = |from: usize| -> Option<i64> { rest.get(from..from + 2)?.parse().ok() };
+    let (month, day) = (field(0)?, field(2)?);
+    let (hour, minute, second) = (field(4)?, field(6)?, field(8)?);
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
+/// One DER element: its tag, its contents and what follows it. Definite lengths only, of at most four bytes.
+fn tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, rest) = input.split_first()?;
+    let (&first, rest) = rest.split_first()?;
+    let (len, rest) = if first < 0x80 {
+        (usize::from(first), rest)
+    } else {
+        let n = usize::from(first & 0x7f);
+        if n == 0 || n > 4 || rest.len() < n {
+            return None;
+        }
+        let len = rest[..n]
+            .iter()
+            .fold(0_usize, |acc, b| (acc << 8) | usize::from(*b));
+        (len, &rest[n..])
+    };
+    if rest.len() < len {
+        return None;
+    }
+    Some((tag, &rest[..len], &rest[len..]))
 }

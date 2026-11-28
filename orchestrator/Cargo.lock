@@ -3093,6 +3093,7 @@ name = "orch-core"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "orch-prompt-statement",
  "proptest",
  "regex",
  "serde",
@@ -3299,6 +3300,7 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
+ "orch-core",
  "orch-ports",
  "orch-prompt-statement",
  "serde_json",
@@ -3313,6 +3315,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "ryu-js",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror",
@@ -3476,6 +3479,7 @@ dependencies = [
  "orch-auth-header",
  "orch-core",
  "orch-ports",
+ "orch-prompt-statement",
  "reqwest",
  "secrecy",
  "serde",

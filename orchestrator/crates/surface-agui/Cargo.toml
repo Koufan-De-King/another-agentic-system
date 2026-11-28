@@ -25,6 +25,9 @@ serde_json.workspace = true
 [dev-dependencies]
 orch-ports = { workspace = true, features = ["testkit"] }
 orch-auth-header.workspace = true
+# The test vectors' hashes, and the envelope's: a test reads a stored claim back with the same
+# `env_sha256` the intake would have computed.
+orch-prompt-statement.workspace = true
 orch-agui-proto = { workspace = true, features = ["testkit"] }
 reqwest = { workspace = true, features = ["stream"] }
 bytes = "1"

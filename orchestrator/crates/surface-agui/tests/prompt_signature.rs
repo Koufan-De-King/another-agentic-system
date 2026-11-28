@@ -64,15 +64,20 @@ fn claims(
     msg: &str,
     content: &str,
     props: &str,
-) -> orch_core::PromptClaims {
-    orch_core::PromptClaims {
-        aud: PUBLIC_ORIGIN.to_owned(),
-        thread: thread.to_owned(),
-        agent: agent.to_owned(),
-        msg: msg.to_owned(),
-        content_sha256: content.to_owned(),
-        props_sha256: props.to_owned(),
-    }
+) -> orch_core::StoredClaims {
+    // Only an intake makes claims, so a test reads one back the way the store does.
+    serde_json::from_value(serde_json::json!({
+        "env_sha256": orch_prompt_statement::sha256_b64u(ENVELOPE.as_bytes()),
+        "aud": PUBLIC_ORIGIN,
+        "thread": thread,
+        "agent": agent,
+        "msg": msg,
+        "content_sha256": content,
+        "props_sha256": props,
+        "sub": SUBJECT,
+        "azp": "desktop",
+    }))
+    .expect("a stored claim")
 }
 
 async fn no_thread(h: &Harness, id: &str) {
@@ -955,7 +960,10 @@ async fn a_signed_helper_start_opens_the_session_with_the_same_bytes_and_logs_no
         .partition(|signed| signed.envelope.as_str() == ENVELOPE);
     assert_eq!(
         helper,
-        [orch_core::SignedPrompt::envelope_only(ENVELOPE.to_owned())]
+        [orch_core::SignedPrompt::envelope_only(
+            ENVELOPE.to_owned(),
+            orch_core::Source::Chat
+        )]
     );
     assert!(
         runs.iter().all(|signed| signed.claims.is_some()),
@@ -1053,6 +1061,7 @@ async fn every_claim_of_a_run_reaches_the_agents_request_as_the_request_held_it(
             .await;
         let expected = orch_core::SignedPrompt {
             envelope: ENVELOPE.to_owned().into(),
+            src: Some(orch_core::Source::Chat),
             claims: Some(claims(
                 &thread,
                 "old-plain",
@@ -1084,13 +1093,13 @@ async fn the_content_is_hashed_as_it_arrived_with_the_members_the_typed_view_dro
         .all()
         .await;
     let sends = signed_sends(&h);
-    let hash = &sends[0]
+    let hash = sends[0]
         .as_ref()
         .unwrap()
         .claims
         .as_ref()
         .unwrap()
-        .content_sha256;
+        .content_sha256();
     assert_eq!(hash, AS_SENT);
     assert_ne!(hash, AS_PARSED);
 }
@@ -1138,4 +1147,6 @@ async fn a_resumed_answers_claims_name_the_interrupt_and_hash_its_whole_payload(
     );
     let last = signed_sends(&h).pop().unwrap().unwrap();
     assert_eq!(last.claims, Some(expected));
+    // and the source the route knows: an answer is `resume` (ADR 0087, ANR-1429)
+    assert_eq!(last.src, Some(orch_core::Source::Resume));
 }

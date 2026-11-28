@@ -107,6 +107,7 @@ async fn the_token_is_in_the_message_and_nowhere_else() {
         tier_cap: None,
         locale: None,
         pick: None,
+        src: None,
         signed_prompt: None,
     };
     let req = request();
