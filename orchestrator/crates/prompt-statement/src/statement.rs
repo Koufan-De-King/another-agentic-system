@@ -250,22 +250,27 @@ impl StoredClaims {
         &self.aud
     }
 
-    /// The thread id as the request wrote it.
+    /// The thread id as the request wrote it: a run's `threadId`; for a helper start, the parent
+    /// thread of its path, printed in its normal form.
     pub fn thread(&self) -> &str {
         &self.thread
     }
 
-    /// The agent as sent: the path segment, percent-decoded once, before an alias is resolved.
+    /// The agent as sent: a run's `agentId` path segment, percent-decoded once, before an alias is
+    /// resolved; for a helper start, the body's `agent` — the helper's name exactly as the card
+    /// lists it.
     pub fn agent(&self) -> &str {
         &self.agent
     }
 
-    /// The AG-UI message id; for a resumed answer, the interrupt id.
+    /// The message id: a run's AG-UI message id (for a resumed answer, the interrupt id); for a
+    /// helper start, the body's `id` in its normal form.
     pub fn msg(&self) -> &str {
         &self.msg
     }
 
-    /// `base64url(SHA-256(JCS(content)))` of the message as received.
+    /// `base64url(SHA-256(JCS(content)))` of a run's `content` as received (for a resumed answer,
+    /// of the whole `payload`); for a helper start, of the body's `text` as one JSON string.
     pub fn content_sha256(&self) -> &str {
         &self.content_sha256
     }
