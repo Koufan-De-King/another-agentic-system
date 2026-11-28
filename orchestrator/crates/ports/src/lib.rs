@@ -32,6 +32,9 @@
 //! - [`VaultStore`]: a person's **named** secrets, a new version for every write and the versions a
 //!   rotation superseded readable for [`SUPERSEDED_GRACE`] (24 hours), which a configuration names
 //!   as `vault:<name>#v<n>` ([`VaultRef`]) and never holds (ADR 0083, amended 2026-11-21);
+//! - [`KeyProver`]: proves a pasted key **once** against the provider it is for, after the shape
+//!   check of [`check_format`] and before anything is kept (decision row 114 of 2026-11-22);
+//!   [`KeyProvider`] is the closed set of providers and their shapes, and [`NoKeyProver`] refuses;
 //! - [`UserToolServerStore`]: the definitions of a person's own MCP servers, by `(owner, id)`, at most
 //!   eight per person; a definition holds no secret and a URL the guard accepted, and every write of
 //!   an existing one is a compare and swap on a [`ServerRevision`] (ADR 0046);
@@ -71,6 +74,7 @@ mod credentials;
 mod egress;
 mod entitlement;
 mod inbox;
+mod key_provider;
 mod lookup;
 mod model;
 mod pending;
@@ -127,6 +131,9 @@ pub use entitlement::{Entitlement, EntitlementError, EntitlementSource};
 pub use inbox::{
     InboxFinal, InboxId, InboxItem, InboxLease, InboxPayload, InboxStatus, NewInbox, NewTimer,
     Parking, Received, TIMER_SOURCE, UndecodablePayload,
+};
+pub use key_provider::{
+    KeyFormatError, KeyProofError, KeyProver, KeyProvider, MAX_KEY_BYTES, NoKeyProver, check_format,
 };
 pub use lookup::{HostLookup, LOOKUP_TIMEOUT, LookupFailure, LookupFuture, judge_lookup};
 pub use model::{ChatModel, ChatRequest, ModelError, NoModel};

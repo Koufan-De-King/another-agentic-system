@@ -24,6 +24,7 @@ pub mod bearer;
 pub mod chat_model;
 pub mod credential_broker;
 pub mod entitlement;
+pub mod key_prover;
 pub mod pending_authorizations;
 pub mod platform_client_certificates;
 pub mod prompt_signer;

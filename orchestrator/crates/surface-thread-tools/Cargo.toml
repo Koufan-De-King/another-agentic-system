@@ -24,6 +24,8 @@ tracing.workspace = true
 futures.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+# The buffer a pasted key arrives in is wiped (`src/secret.rs`).
+zeroize.workspace = true
 
 [dev-dependencies]
 orch-ports = { workspace = true, features = ["testkit"] }

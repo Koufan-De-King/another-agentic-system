@@ -38,12 +38,14 @@
 //! [`ThreadToolsConfig::with_provider`]), computed per request. `tools/call` offers the name to
 //! the built-ins, then to the providers in order; a name nobody owns is the JSON-RPC error
 //! `-32602`. Later slices add providers (the tools of attached MCP servers, `ask_agent`, the window
-//! tools of [`WindowTools`]); they do not change the token or the route.
+//! tools of [`WindowTools`], `secret_collect` of [`SecretCollect`]); they do not change the
+//! token or the route.
 
 mod ask;
 mod guard;
 mod provider;
 mod relay;
+mod secret;
 mod server;
 mod tools;
 mod uploads;
@@ -75,6 +77,7 @@ pub use relay::{
     MAX_TOOL_NAME_BYTES, META_KEY as RELAY_META_KEY, NEEDS_SIGN_IN, PERMIT_WAIT, RelayError,
     RelayTools, TASK_OVER, TIMEOUT_MARGIN, USER_SERVER_TIMEOUT,
 };
+pub use secret::{CALL_TIMEOUT as SECRET_CALL_TIMEOUT, SECRET_COLLECT, SecretCollect};
 pub use tools::ThreadTool;
 pub use uploads::{CALL_TIMEOUT as UPLOAD_CALL_TIMEOUT, UPLOAD_TOOL_NAME, UploadTools};
 pub use window::{
