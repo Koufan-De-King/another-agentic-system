@@ -9074,3 +9074,158 @@ pub async fn a_person_under_the_limit_sees_no_change<S: ThreadStore>(store: S) {
         Admission::Admitted(CommitOutcome::Applied { .. })
     ));
 }
+
+/// The first message of a new thread, as the application writes it: the thread does not exist yet,
+/// so the store makes it and its first commit in the same step the admission counts in.
+fn first_message(owner: &UserId, n: u128) -> (NewThreadRecord, Commit) {
+    (
+        new_thread(owner, n),
+        commit(
+            ThreadState::Queued,
+            vec![user_event("first", None)],
+            vec![delegate(n)],
+        ),
+    )
+}
+
+/// Two first messages at once from a person with one place left: one thread is made, the other is
+/// told there is no room and **writes nothing at all** — no thread, no event, no outbox row
+/// (ADR 0081, decision 3; ANR-1650). Repeated, so a store that counts before its create, in a
+/// transaction of its own, is caught.
+pub async fn two_first_messages_at_once_one_passes<S: ThreadStore>(store: S) {
+    use crate::Admission;
+    let store = Arc::new(store);
+    for round in 0..15u128 {
+        let owner = UserId::new(&format!("first{round}@example.com"));
+        let (a, b) = (round * 10 + 1, round * 10 + 2);
+        let open = |n: u128| {
+            let store = Arc::clone(&store);
+            let owner = owner.clone();
+            async move {
+                let (new, first) = first_message(&owner, n);
+                store.admit_create_thread(1, new, None, first).await.unwrap()
+            }
+        };
+        let (x, y) = tokio::join!(open(a), open(b));
+        let admitted = [&x, &y]
+            .iter()
+            .filter(|r| matches!(r, Admission::Admitted(CommitOutcome::Applied { .. })))
+            .count();
+        assert_eq!(admitted, 1, "round {round}: {x:?} {y:?}");
+        assert!(
+            [&x, &y]
+                .iter()
+                .any(|r| matches!(r, Admission::NoRoom { running: 1 })),
+            "round {round}: {x:?} {y:?}"
+        );
+        // the one that was refused left nothing behind: one thread of the two, and none of its
+        // events or rows
+        let made = store
+            .list_threads(&owner, crate::ThreadListing::recent(None, 10, false))
+            .await
+            .unwrap();
+        assert_eq!(made.len(), 1, "round {round}: one thread of the two");
+        let kept = made[0].id;
+        assert!(
+            [thread_id(a), thread_id(b)].contains(&kept),
+            "round {round}: the thread is one of the two"
+        );
+        let refused = if kept == thread_id(a) { b } else { a };
+        assert!(
+            !exists(&*store, refused).await,
+            "round {round}: the refused first message made no thread"
+        );
+        assert!(
+            store
+                .list_events(thread_id(refused), 0, 10)
+                .await
+                .unwrap()
+                .is_empty(),
+            "round {round}: and wrote no event"
+        );
+        assert!(
+            store
+                .list_open_outbox(thread_id(refused))
+                .await
+                .unwrap()
+                .is_empty(),
+            "round {round}: and no outbox row"
+        );
+        // and the one that was admitted is whole: its message and its delegation
+        assert_eq!(
+            store
+                .list_events(kept, 0, 10)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "round {round}: the admitted thread holds its first message"
+        );
+        assert_eq!(
+            store.list_open_outbox(kept).await.unwrap().len(),
+            1,
+            "round {round}: and its delegation"
+        );
+    }
+}
+
+/// A person under the limit creates as before: the thread and its first commit are what
+/// `create_thread` writes, another person's jobs are not counted, and a first message that finds
+/// no room writes nothing (ADR 0081, decision 3; ANR-1650).
+pub async fn a_person_under_the_limit_creates_as_before<S: ThreadStore>(store: S) {
+    use crate::Admission;
+    // a job of alice's is running already: her next first message has the second of two places
+    let (busy, first) = first_message(&alice(), 1);
+    store.create_thread(busy, first).await.unwrap();
+    let create = |n: u128, who: UserId, limit: u32| {
+        let store = &store;
+        async move {
+            let (new, first) = first_message(&who, n);
+            store
+                .admit_create_thread(limit, new, None, first)
+                .await
+                .unwrap()
+        }
+    };
+    let Admission::Admitted(outcome) = create(2, alice(), 2).await else {
+        panic!("alice has a place left");
+    };
+    let (thread, events) = applied(outcome);
+    assert_eq!(thread.id, thread_id(2));
+    assert_eq!(thread.version, 1, "a creation is version 1");
+    assert_eq!(
+        events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        vec![1],
+        "the first message is the thread's first event"
+    );
+    assert_eq!(
+        store.list_open_outbox(thread_id(2)).await.unwrap().len(),
+        1,
+        "and its delegation is written with it"
+    );
+    // at the limit: nothing of the third thread is written
+    assert_eq!(
+        create(3, alice(), 2).await,
+        Admission::NoRoom { running: 2 }
+    );
+    assert!(!exists(&store, 3).await, "the refused create made nothing");
+    assert!(
+        store.list_events(thread_id(3), 0, 10).await.unwrap().is_empty(),
+        "and wrote no event"
+    );
+    assert_eq!(
+        store
+            .list_threads(&alice(), crate::ThreadListing::recent(None, 10, false))
+            .await
+            .unwrap()
+            .len(),
+        2,
+        "alice has the two threads she was admitted"
+    );
+    // bob's places are his own
+    assert!(matches!(
+        create(4, bob(), 2).await,
+        Admission::Admitted(CommitOutcome::Applied { .. })
+    ));
+    assert!(exists(&store, 4).await);
+}
