@@ -20,7 +20,7 @@ use orch_ports::memory::{
 };
 use orch_ports::{
     ArtifactError, ArtifactKey, ArtifactMeta, ArtifactStore, ByteStream, FixedRegistry,
-    NoArtifacts, PortSet, SystemClock, ThreadListing, ThreadStore,
+    NoAccountErase, NoArtifacts, PortSet, SystemClock, ThreadListing, ThreadStore,
 };
 use support::*;
 use tokio_util::sync::CancellationToken;
@@ -44,6 +44,7 @@ fn app_with<X: ArtifactStore>(w: &World, store: X, files: FileLimits) -> Arc<App
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: store,
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),

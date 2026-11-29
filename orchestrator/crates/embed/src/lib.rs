@@ -250,6 +250,8 @@ impl<A: AgentClient, M: ChatModel, X: ArtifactStore, T: UserToolPorts> Embedded<
             user_tools: parts.user_tools,
             // an embedded application signs nothing: the statement rider is a deployment's (ADR 0087)
             prompt_signer: orch_ports::NoPromptSigner,
+            // and it serves no account route: nothing erases (ADR 0098)
+            account_erase: orch_ports::NoAccountErase,
         };
         let config = AppConfig {
             stream_poll: std::time::Duration::from_millis(50),

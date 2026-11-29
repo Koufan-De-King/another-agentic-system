@@ -27,7 +27,7 @@ use orch_api::ApiConfig;
 use orch_app::{AgentDirectory, AgentEntry, App, AppConfig, GateLayer};
 use orch_core::{ACCESS_TIER_EXTENSION, AgentId, CHILD_SESSIONS_EXTENSION};
 use orch_ports::memory::{MemoryStore, MemoryWakeup};
-use orch_ports::{AgentEndpoint, PortSet, SystemClock, UuidV7Ids};
+use orch_ports::{AgentEndpoint, NoAccountErase, PortSet, SystemClock, UuidV7Ids};
 use orch_testsupport::{Chat, TestInstance, fast_dispatcher, shape};
 
 const MOCK_URL: &str = "ORCH_TEST_MOCK_AGENT_URL";
@@ -86,6 +86,7 @@ async fn rig_polling(agents: &[(&str, &str)], poll: Duration) -> Rig {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: MemoryStore::new(),
                 wakeup: MemoryWakeup::new(),

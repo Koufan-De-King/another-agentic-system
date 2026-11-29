@@ -13,7 +13,7 @@ use futures::stream::BoxStream;
 use orch_app::FeedItem;
 use orch_core::{AgentTaskState, EventBody, LiveChunk, LiveEnd, LiveText, ThreadId, ThreadState};
 use orch_ports::memory::{STREAM_PIECES, stream_id, stream_text};
-use orch_ports::{ThreadStore, Wakeup, WakeupCapabilities, WakeupError};
+use orch_ports::{NoAccountErase, ThreadStore, Wakeup, WakeupCapabilities, WakeupError};
 use support::*;
 
 /// Everything published until the stream is quiet for `quiet`.
@@ -220,6 +220,7 @@ async fn a_wakeup_without_live_text_changes_nothing_about_the_log() {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: w.store.clone(),
                 wakeup: NoLive(w.wakeup.clone()),

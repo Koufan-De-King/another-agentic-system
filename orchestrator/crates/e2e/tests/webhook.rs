@@ -31,7 +31,9 @@ use orch_core::{
     EventKind, GatePolicy, Hold, Input, ThreadId, ThreadRecord, ThreadState, UserId,
 };
 use orch_ports::memory::{FixedClock, MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
-use orch_ports::{AgentEndpoint, InboxStatus, PortSet, Ports as _, ThreadStore, Wakeup};
+use orch_ports::{
+    AgentEndpoint, InboxStatus, NoAccountErase, PortSet, Ports as _, ThreadStore, Wakeup,
+};
 use orch_store_postgres::{PgStore, PgWakeup};
 use orch_surface_webhook::signature::sign_generic;
 use orch_surface_webhook::signature::sign_github;
@@ -132,6 +134,7 @@ async fn rig<S: ThreadStore, W: Wakeup>(
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store,
                 wakeup,

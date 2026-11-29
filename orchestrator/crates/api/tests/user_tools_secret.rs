@@ -28,8 +28,8 @@ use orch_ports::memory::{
     MemoryWakeup, ScriptedAgent, SeqIds,
 };
 use orch_ports::{
-    EgressPolicy, NoArtifacts, NoModel, PortSet, Principal, Role, SecretServer, SecretStore,
-    SystemClock, ThreadListing, UserToolServerId, UserToolServerStore, UserTools,
+    EgressPolicy, NoAccountErase, NoArtifacts, NoModel, PortSet, Principal, Role, SecretServer,
+    SecretStore, SystemClock, ThreadListing, UserToolServerId, UserToolServerStore, UserTools,
 };
 use serde_json::{Value, json};
 use tracing_subscriber::fmt::format::FmtSpan;
@@ -182,6 +182,7 @@ async fn a_secret_typed_for_a_server_is_in_no_response_no_log_no_event_and_no_de
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 store: MemoryStore::new(),
                 wakeup: MemoryWakeup::new(),
                 agents: ScriptedAgent::new(),

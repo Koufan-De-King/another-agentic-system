@@ -16,7 +16,7 @@ use orch_core::{
 use orch_ports::memory::{
     MemoryStore, MemoryWakeup, ScriptedAgent, ScriptedModel, SeqIds, sample_releases,
 };
-use orch_ports::{AgentEndpoint, PortSet, SystemClock, ThreadStore};
+use orch_ports::{AgentEndpoint, NoAccountErase, PortSet, SystemClock, ThreadStore};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -99,6 +99,7 @@ impl World {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     artifacts: orch_ports::NoArtifacts,
                     store: self.store.clone(),
                     wakeup: self.wakeup.clone(),

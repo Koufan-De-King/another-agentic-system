@@ -16,7 +16,8 @@ use orch_core::{
 };
 use orch_ports::memory::{FixedClock, MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
 use orch_ports::{
-    Commit, NewEvent, NewThreadRecord, PortSet, RefuseAll, ThreadStore, UsageLedger as _,
+    Commit, NewEvent, NewThreadRecord, NoAccountErase, PortSet, RefuseAll, ThreadStore,
+    UsageLedger as _,
 };
 use support::{alice, bob, directory, eventually};
 use tokio_util::sync::CancellationToken;
@@ -46,6 +47,7 @@ fn app(store: &MemoryStore, usage: UsageSettings) -> Arc<App<UsagePorts>> {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: store.clone(),
                 wakeup: MemoryWakeup::new(),

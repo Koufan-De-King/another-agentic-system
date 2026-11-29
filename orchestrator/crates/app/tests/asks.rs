@@ -18,8 +18,8 @@ use orch_core::{
 };
 use orch_ports::memory::{FixedClock, MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
 use orch_ports::{
-    InboxPayload, InboxStatus, NewTimer, OutboxKind, OutboxPayload, OutboxStatus, PortSet,
-    TIMER_SOURCE, ThreadStore,
+    InboxPayload, InboxStatus, NewTimer, NoAccountErase, OutboxKind, OutboxPayload, OutboxStatus,
+    PortSet, TIMER_SOURCE, ThreadStore,
 };
 use support::*;
 
@@ -327,6 +327,7 @@ impl Rig {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     artifacts: orch_ports::NoArtifacts,
                     store: store.clone(),
                     wakeup: MemoryWakeup::new(),

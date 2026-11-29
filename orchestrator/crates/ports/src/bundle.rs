@@ -1,10 +1,10 @@
 use std::fmt;
 
 use crate::{
-    AgentClient, AgentRegistry, ArtifactStore, Authenticator, ChatModel, Clock, CredentialBroker,
-    EgressPolicy, FixedRegistry, IdGen, KeepsCredentials, NoArtifacts, NoBroker,
-    NoPendingAuthorizations, NoPromptSigner, NoUserToolServers, PendingAuthorizations,
-    PromptSigner, RefuseAll, ThreadStore, UserToolServerStore, Wakeup,
+    AccountErase, AgentClient, AgentRegistry, ArtifactStore, Authenticator, ChatModel, Clock,
+    CredentialBroker, EgressPolicy, FixedRegistry, IdGen, KeepsCredentials, NoAccountErase,
+    NoArtifacts, NoBroker, NoPendingAuthorizations, NoPromptSigner, NoUserToolServers,
+    PendingAuthorizations, PromptSigner, RefuseAll, ThreadStore, UserToolServerStore, Wakeup,
 };
 
 /// A static-dispatch bundle of every port (ADR 0009: composition happens at build time).
@@ -33,6 +33,9 @@ pub trait Ports: Send + Sync + 'static {
     type UserTools: UserToolPorts;
     /// The prompt signer (ADR 0087): [`NoPromptSigner`] when signing is off.
     type Signer: PromptSigner;
+    /// Deleting an account (ADR 0098): [`NoAccountErase`] in a deployment that does not serve the
+    /// route, and the store's own adapter in one that does.
+    type Eraser: AccountErase;
 
     /// The store.
     fn store(&self) -> &Self::Store;
@@ -61,6 +64,10 @@ pub trait Ports: Send + Sync + 'static {
     /// [`state`](PromptSigner::state) before sending one. Its first caller is ANR-1431, which puts
     /// the statement on the A2A request; nothing reads it yet.
     fn prompt_signer(&self) -> &Self::Signer;
+
+    /// Deleting an account (ADR 0098): what the `DELETE /api/accounts/{account}` route calls.
+    /// [`NoAccountErase`] refuses every call, so the route answers 503 and nothing is touched.
+    fn account_erase(&self) -> &Self::Eraser;
 }
 
 /// What a deployment has made of people's own MCP servers (ADR 0046): a closed enum, so a mode
@@ -303,6 +310,7 @@ pub struct PortSet<
     X = NoArtifacts,
     T = NoUserTools,
     P = NoPromptSigner,
+    E = NoAccountErase,
 > {
     /// The store.
     pub store: S,
@@ -326,6 +334,8 @@ pub struct PortSet<
     pub user_tools: T,
     /// The prompt signer (ADR 0087); [`NoPromptSigner`] when signing is off.
     pub prompt_signer: P,
+    /// Deleting an account (ADR 0098); [`NoAccountErase`] when the route is not served.
+    pub account_erase: E,
 }
 
 impl<
@@ -340,7 +350,8 @@ impl<
     X: fmt::Debug,
     T: fmt::Debug,
     P: fmt::Debug,
-> fmt::Debug for PortSet<S, W, A, C, I, M, R, U, X, T, P>
+    E: fmt::Debug,
+> fmt::Debug for PortSet<S, W, A, C, I, M, R, U, X, T, P, E>
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PortSet")
@@ -355,11 +366,12 @@ impl<
             .field("artifacts", &self.artifacts)
             .field("user_tools", &self.user_tools)
             .field("prompt_signer", &self.prompt_signer)
+            .field("account_erase", &self.account_erase)
             .finish()
     }
 }
 
-impl<S, W, A, C, I, M, R, U, X, T, P> Ports for PortSet<S, W, A, C, I, M, R, U, X, T, P>
+impl<S, W, A, C, I, M, R, U, X, T, P, E> Ports for PortSet<S, W, A, C, I, M, R, U, X, T, P, E>
 where
     S: ThreadStore,
     W: Wakeup,
@@ -372,6 +384,7 @@ where
     X: ArtifactStore,
     T: UserToolPorts,
     P: PromptSigner,
+    E: AccountErase,
 {
     type Store = S;
     type Wakeup = W;
@@ -384,6 +397,7 @@ where
     type Artifacts = X;
     type UserTools = T;
     type Signer = P;
+    type Eraser = E;
 
     fn store(&self) -> &S {
         &self.store
@@ -414,6 +428,9 @@ where
     }
     fn user_tools(&self) -> &T {
         &self.user_tools
+    }
+    fn account_erase(&self) -> &E {
+        &self.account_erase
     }
     fn prompt_signer(&self) -> &P {
         &self.prompt_signer

@@ -15,7 +15,7 @@ use orch_app::{
 };
 use orch_core::{AgentId, AgentTarget, ShareLevel, UserId};
 use orch_ports::memory::{MemoryAuth, MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
-use orch_ports::{AgentEndpoint, NoModel, PortSet, Principal, Role, SystemClock};
+use orch_ports::{AgentEndpoint, NoAccountErase, NoModel, PortSet, Principal, Role, SystemClock};
 use secrecy::SecretString;
 
 #[derive(Clone, Default)]
@@ -66,6 +66,7 @@ async fn the_token_is_not_in_the_request_span() {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: MemoryStore::new(),
                 wakeup: MemoryWakeup::new(),

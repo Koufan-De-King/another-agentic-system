@@ -15,7 +15,7 @@ use orch_chat_kit::{
 };
 use orch_core::AgentId;
 use orch_ports::memory::{MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
-use orch_ports::{AgentEndpoint, PortSet, SystemClock};
+use orch_ports::{AgentEndpoint, NoAccountErase, PortSet, SystemClock};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -58,6 +58,7 @@ async fn serve(min_client_version: Option<&str>) -> Option<Server> {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: MemoryStore::new(),
                 wakeup: MemoryWakeup::new(),

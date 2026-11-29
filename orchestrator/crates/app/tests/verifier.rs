@@ -18,8 +18,8 @@ use orch_core::{
 };
 use orch_ports::memory::{Call, SendCall, VerdictScript};
 use orch_ports::{
-    AgentEndpoint, AgentError, Clock as _, Lease, OutboxItem, OutboxKind, OutboxPayload,
-    OutboxStatus, PortSet, SystemClock, ThreadStore,
+    AgentEndpoint, AgentError, Clock as _, Lease, NoAccountErase, OutboxItem, OutboxKind,
+    OutboxPayload, OutboxStatus, PortSet, SystemClock, ThreadStore,
 };
 use serde_json::json;
 use support::*;
@@ -53,6 +53,7 @@ fn app_with(w: &World, attempts: u32) -> Arc<TestApp> {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),
@@ -629,6 +630,7 @@ async fn a_verifier_that_is_not_configured_any_more_holds_the_thread() {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),

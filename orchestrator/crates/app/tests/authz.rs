@@ -24,8 +24,8 @@ use orch_ports::memory::{
     MemoryArtifacts, MemoryStore, MemoryWakeup, ScriptedAgent, ScriptedModel, SeqIds,
 };
 use orch_ports::{
-    ArtifactKey, ArtifactMeta, ArtifactStore, FixedRegistry, PortSet, Principal, Role, SystemClock,
-    ThreadListing,
+    ArtifactKey, ArtifactMeta, ArtifactStore, FixedRegistry, NoAccountErase, PortSet, Principal,
+    Role, SystemClock, ThreadListing,
 };
 use support::*;
 
@@ -811,6 +811,7 @@ async fn files_are_read_by_artifact_read_over_the_thread() {
             App::<FilePorts>::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     artifacts: store.clone(),
                     store: w.store.clone(),
                     wakeup: w.wakeup.clone(),

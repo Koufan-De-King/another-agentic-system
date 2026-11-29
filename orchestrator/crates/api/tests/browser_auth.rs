@@ -15,7 +15,7 @@ use orch_auth_jwt::testkit::{DpopKey, TestIdp};
 use orch_auth_jwt::{DpopConfig, JwtAuth, JwtConfig};
 use orch_ports::memory::{MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
 use orch_ports::testkit::bearer::{Alg, Signing};
-use orch_ports::{PortSet, Principal, SystemClock};
+use orch_ports::{NoAccountErase, PortSet, Principal, SystemClock};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -67,6 +67,7 @@ async fn edge(dpop: bool, cfg: ApiConfig) -> Edge {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: MemoryStore::new(),
                 wakeup: MemoryWakeup::new(),

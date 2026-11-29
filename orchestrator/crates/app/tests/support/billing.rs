@@ -25,8 +25,8 @@ use orch_ports::memory::{
     MemoryRunLeases, MemoryStore, MemoryWakeup, ScriptedAgent, ScriptedModel, SeqIds,
 };
 use orch_ports::{
-    ChatModel, ChatRequest, ModelError, PortSet, RunBinding, RunBindingError, RunBindings,
-    RunCaller, RunId, RunLeases, SystemClock, ThreadStore,
+    ChatModel, ChatRequest, ModelError, NoAccountErase, PortSet, RunBinding, RunBindingError,
+    RunBindings, RunCaller, RunId, RunLeases, SystemClock, ThreadStore,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -190,6 +190,7 @@ pub fn app_with(w: &World, model: Injector) -> Arc<TestApp> {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),

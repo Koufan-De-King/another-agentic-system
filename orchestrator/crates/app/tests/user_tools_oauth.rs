@@ -23,7 +23,7 @@ use orch_ports::memory::{
 };
 use orch_ports::{
     Clock, CredentialBroker, CredentialError, CredentialLease, CredentialRef, EgressPolicy,
-    EgressRefusal, FixedRegistry, KeepsCredentials, NoArtifacts, NoBroker, NoModel,
+    EgressRefusal, FixedRegistry, KeepsCredentials, NoAccountErase, NoArtifacts, NoBroker, NoModel,
     NoUserToolServers, OAuthStart, OAuthState, PortSet, Principal, RedirectUri, RefuseAll, Role,
     ServerRevision, StoredServer, ToolSecret, UserAuth, UserToolServer, UserToolServerId,
     UserToolServerState, UserToolServerStore, UserToolServerStoreError, UserTools,
@@ -494,6 +494,7 @@ fn app_over(bundle: Bundle, clock: &FixedClock, redirect: Option<&str>) -> App<S
     App::new(
         PortSet {
             prompt_signer: orch_ports::NoPromptSigner,
+            account_erase: NoAccountErase,
             store: MemoryStore::new(),
             wakeup: MemoryWakeup::new(),
             agents: ScriptedAgent::new(),

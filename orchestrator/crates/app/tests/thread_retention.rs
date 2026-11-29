@@ -15,7 +15,9 @@ use orch_core::{
     Actor, AgentId, AgentTarget, EventBody, ThreadId, ThreadState, UserId, UserMessageData,
 };
 use orch_ports::memory::{FixedClock, MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
-use orch_ports::{Commit, NewEvent, NewThreadRecord, PortSet, RefuseAll, ThreadStore};
+use orch_ports::{
+    Commit, NewEvent, NewThreadRecord, NoAccountErase, PortSet, RefuseAll, ThreadStore,
+};
 use support::{alice, bob, directory};
 use uuid::Uuid;
 
@@ -38,6 +40,7 @@ fn app(store: &MemoryStore, cfg: AppConfig) -> Arc<App<Ports>> {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: store.clone(),
                 wakeup: MemoryWakeup::new(),

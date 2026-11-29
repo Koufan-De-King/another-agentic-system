@@ -12,8 +12,8 @@ use orch_app::{AppConfig, AppError, Creation, Inbound, NewThread, OUTER_SLACK, P
 use orch_core::{AccountId, Classify, ErrorClass, ThreadId, UserId};
 use orch_ports::memory::MemoryProvisioner;
 use orch_ports::{
-    AgentKind, AgentOwner, AgentProvisioner, AgentState, ProvisionError, ProvisionedAgent,
-    ThreadListing, account_of,
+    AgentKind, AgentOwner, AgentProvisioner, AgentState, NoAccountErase, ProvisionError,
+    ProvisionedAgent, ThreadListing, account_of,
 };
 use support::*;
 
@@ -1219,6 +1219,7 @@ fn app_over(
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),

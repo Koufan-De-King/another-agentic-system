@@ -19,7 +19,7 @@ use orch_core::{
     UserId, catalog_digest,
 };
 use orch_ports::memory::{MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
-use orch_ports::{AgentEndpoint, IdGen, PortSet, SystemClock};
+use orch_ports::{AgentEndpoint, IdGen, NoAccountErase, PortSet, SystemClock};
 use orch_surface_thread_tools::{ThreadToolProvider, ThreadToolsConfig, ToolCtx};
 use orch_thread_token::{Claims, ThreadToolsKeys, mint};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, JsonObject, Tool};
@@ -147,6 +147,7 @@ impl Harness {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     artifacts: orch_ports::NoArtifacts,
                     store: MemoryStore::new(),
                     wakeup: MemoryWakeup::new(),

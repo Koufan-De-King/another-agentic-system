@@ -21,10 +21,11 @@ use orch_ports::memory::{
 };
 use orch_ports::{
     CredentialBroker, CredentialError, CredentialLease, CredentialRef, EgressPolicy, FixedRegistry,
-    KeepsCredentials, NoArtifacts, NoBroker, NoModel, NoUserToolServers, OAuthStart, OAuthState,
-    PortSet, Principal, RedirectUri, RefuseAll, Role, ServerRevision, StoredServer, SystemClock,
-    ToolSecret, ToolServerStatus, UnavailableReason, UserAuth, UserToolServer, UserToolServerId,
-    UserToolServerState, UserToolServerStore, UserToolServerStoreError, UserTools,
+    KeepsCredentials, NoAccountErase, NoArtifacts, NoBroker, NoModel, NoUserToolServers,
+    OAuthStart, OAuthState, PortSet, Principal, RedirectUri, RefuseAll, Role, ServerRevision,
+    StoredServer, SystemClock, ToolSecret, ToolServerStatus, UnavailableReason, UserAuth,
+    UserToolServer, UserToolServerId, UserToolServerState, UserToolServerStore,
+    UserToolServerStoreError, UserTools,
 };
 
 // ------------------------------------------------------------------------ the doubles
@@ -462,6 +463,7 @@ fn app_over(bundle: Bundle) -> App<Stack> {
     App::new(
         PortSet {
             prompt_signer: orch_ports::NoPromptSigner,
+            account_erase: NoAccountErase,
             store: MemoryStore::new(),
             wakeup: MemoryWakeup::new(),
             agents: ScriptedAgent::new(),

@@ -7,10 +7,10 @@ use orch_core::{Classify, ErrorClass, UserId};
 use orch_ports::memory::{MemoryPendingAuthorizations, MemoryUserToolServers};
 use orch_ports::{
     CredentialBroker, CredentialError, CredentialLease, CredentialRef, EgressPolicy,
-    KeepsCredentials, NoBroker, NoPendingAuthorizations, NoSecrets, NoUserToolServers, NoUserTools,
-    OAuthStart, OAuthState, Ports, RedirectUri, SecretError, SecretMaterial, SecretServer,
-    SecretStore, SecretVersion, ServerRevision, ToolSecret, UserAuth, UserToolPorts,
-    UserToolServer, UserToolServerId, UserToolServerState, UserToolServerStore,
+    KeepsCredentials, NoAccountErase, NoBroker, NoPendingAuthorizations, NoSecrets,
+    NoUserToolServers, NoUserTools, OAuthStart, OAuthState, Ports, RedirectUri, SecretError,
+    SecretMaterial, SecretServer, SecretStore, SecretVersion, ServerRevision, ToolSecret, UserAuth,
+    UserToolPorts, UserToolServer, UserToolServerId, UserToolServerState, UserToolServerStore,
     UserToolServerStoreError, UserTools, UserToolsMode,
 };
 
@@ -326,6 +326,7 @@ async fn a_port_set_that_names_no_user_tools_has_them_off() {
     }
     let ports = orch_ports::PortSet {
         prompt_signer: orch_ports::NoPromptSigner,
+        account_erase: NoAccountErase,
         store: orch_ports::memory::MemoryStore::new(),
         wakeup: orch_ports::memory::MemoryWakeup::new(),
         agents: orch_ports::memory::ScriptedAgent::new(),
@@ -352,6 +353,7 @@ fn a_port_set_with_no_prompt_signer_has_signing_off() {
     }
     let ports = orch_ports::PortSet {
         prompt_signer: NoPromptSigner,
+        account_erase: NoAccountErase,
         store: orch_ports::memory::MemoryStore::new(),
         wakeup: orch_ports::memory::MemoryWakeup::new(),
         agents: orch_ports::memory::ScriptedAgent::new(),

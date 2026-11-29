@@ -24,8 +24,8 @@ use orch_ports::memory::{
 };
 use orch_ports::{
     ArtifactError, ArtifactHead, ArtifactKey, ArtifactMeta, ArtifactStore, ByteStream, Commit,
-    FixedRegistry, NewEvent, NoArtifacts, PortSet, PresignedGet, PresignedPut, Principal,
-    ResponseOverrides, Role, SystemClock, ThreadStore,
+    FixedRegistry, NewEvent, NoAccountErase, NoArtifacts, PortSet, PresignedGet, PresignedPut,
+    Principal, ResponseOverrides, Role, SystemClock, ThreadStore,
 };
 use secrecy::SecretString;
 use support::*;
@@ -74,6 +74,7 @@ fn app_with_policy<X: ArtifactStore>(
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: store,
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),

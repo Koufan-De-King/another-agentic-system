@@ -13,8 +13,8 @@ use orch_ports::memory::{
     MemoryAuth, MemoryRegistry, MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds,
 };
 use orch_ports::{
-    AgentAudience, AgentEndpoint, CompositeRegistry, FixedRegistry, NoModel, PortSet, Principal,
-    RegistryEntry, Role, SystemClock,
+    AgentAudience, AgentEndpoint, CompositeRegistry, FixedRegistry, NoAccountErase, NoModel,
+    PortSet, Principal, RegistryEntry, Role, SystemClock,
 };
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -107,6 +107,7 @@ async fn start() -> Api {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: MemoryStore::new(),
                 wakeup: MemoryWakeup::new(),

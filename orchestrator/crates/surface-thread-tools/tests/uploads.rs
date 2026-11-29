@@ -17,7 +17,9 @@ use orch_app::{
 };
 use orch_core::{AgentId, AgentTarget, KnownExtension, ThreadId, UserId};
 use orch_ports::memory::{MemoryArtifacts, MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
-use orch_ports::{AgentEndpoint, ArtifactStore, FixedRegistry, IdGen, PortSet, SystemClock};
+use orch_ports::{
+    AgentEndpoint, ArtifactStore, FixedRegistry, IdGen, NoAccountErase, PortSet, SystemClock,
+};
 use orch_surface_thread_tools::{ThreadToolsConfig, UploadTools};
 use orch_thread_token::{Claims, verify_upload_id};
 use serde_json::{Value, json};
@@ -88,6 +90,7 @@ async fn rig<X: ArtifactStore>(
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: store,
                 store: MemoryStore::new(),
                 wakeup: MemoryWakeup::new(),

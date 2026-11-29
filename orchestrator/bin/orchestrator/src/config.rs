@@ -41,8 +41,8 @@ use orch_core::{
     DEFAULT_VERIFIER_TIMEOUT_SECS, GatePolicy, MAX_ACCOUNT_ID_LEN, TaskKind, UserId,
 };
 use orch_ports::{
-    AgentEndpoint, AttestedPayload, PromptSigner, SignedStatement, SignerError, SignerState,
-    ToolServerEndpoint,
+    AgentEndpoint, AttestedPayload, NoAccountErase, PromptSigner, SignedStatement, SignerError,
+    SignerState, ToolServerEndpoint,
 };
 #[cfg(feature = "surface-webhook")]
 use orch_surface_webhook::{GenericConfig, GithubConfig, Secrets};
@@ -6049,6 +6049,7 @@ mod tests {
         let app = App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: MemoryStore::new(),
                 wakeup: MemoryWakeup::new(),

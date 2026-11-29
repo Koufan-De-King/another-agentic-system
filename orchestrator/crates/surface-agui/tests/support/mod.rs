@@ -16,7 +16,9 @@ use orch_ports::memory::{
     MemoryArtifacts, MemoryRegistry, MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds,
     sample_releases,
 };
-use orch_ports::{AgentEndpoint, CompositeRegistry, FixedRegistry, PortSet, SystemClock};
+use orch_ports::{
+    AgentEndpoint, CompositeRegistry, FixedRegistry, NoAccountErase, PortSet, SystemClock,
+};
 use orch_ports::{AuthError, Authenticator, Credentials, Principal};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -463,6 +465,7 @@ impl Harness {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     artifacts: MemoryArtifacts::new(),
                     store: store.clone(),
                     wakeup: MemoryWakeup::new(),

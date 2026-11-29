@@ -13,7 +13,7 @@ use orch_core::{AgentId, AgentTarget, ThreadId, UserId};
 use orch_ports::memory::{MemoryArtifacts, MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
 use orch_ports::{
     AgentEndpoint, ArtifactError, ArtifactKey, ArtifactMeta, ArtifactStore, ByteStream,
-    FixedRegistry, NoArtifacts, NoModel, PortSet, SystemClock,
+    FixedRegistry, NoAccountErase, NoArtifacts, NoModel, PortSet, SystemClock,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
@@ -65,6 +65,7 @@ impl<X: ArtifactStore + Clone> Harness<X> {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     artifacts: store.clone(),
                     store: MemoryStore::new(),
                     wakeup: MemoryWakeup::new(),

@@ -22,7 +22,8 @@ use orch_core::{
 };
 use orch_ports::memory::ScriptedModel;
 use orch_ports::{
-    AgentAudience, AgentEndpoint, BindingUpdate, NewTimer, PortSet, Role, TIMER_SOURCE, ThreadStore,
+    AgentAudience, AgentEndpoint, BindingUpdate, NewTimer, NoAccountErase, PortSet, Role,
+    TIMER_SOURCE, ThreadStore,
 };
 use support::*;
 
@@ -64,6 +65,7 @@ fn app_listing(w: &World, ids: &[&str], cfg: AppConfig) -> Arc<TestApp> {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),
@@ -700,6 +702,7 @@ async fn a_registry_that_cannot_say_is_a_retry_not_a_refusal_and_a_repeat_does_n
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),
@@ -786,6 +789,7 @@ async fn an_agent_whose_audience_is_none_is_asked_only_when_somebody_could_use_i
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     artifacts: orch_ports::NoArtifacts,
                     store: w.store.clone(),
                     wakeup: w.wakeup.clone(),

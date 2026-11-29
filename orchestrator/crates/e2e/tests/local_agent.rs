@@ -20,8 +20,8 @@ use orch_app::{
 use orch_core::{AgentId, AgentTarget, AgentTaskState, Event, ThreadId, ThreadState, UserId};
 use orch_ports::memory::{MemoryStore, MemoryWakeup};
 use orch_ports::{
-    AgentClient as _, AgentEndpoint, ByTransport, PortSet, Ports as _, SystemClock, TaskHandle,
-    ThreadStore, UuidV7Ids, Wakeup,
+    AgentClient as _, AgentEndpoint, ByTransport, NoAccountErase, PortSet, Ports as _, SystemClock,
+    TaskHandle, ThreadStore, UuidV7Ids, Wakeup,
 };
 use orch_store_postgres::{PgStore, PgWakeup};
 use orch_testsupport::{crashing_dispatcher, eventually, fast_dispatcher};
@@ -205,6 +205,7 @@ fn app<S: ThreadStore, W: Wakeup>(
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store,
                 wakeup,

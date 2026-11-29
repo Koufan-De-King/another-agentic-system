@@ -13,7 +13,9 @@ use orch_core::{AgentId, UserId};
 use orch_ports::memory::{
     MemoryArtifacts, MemoryAuth, MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds,
 };
-use orch_ports::{AgentEndpoint, FixedRegistry, NoModel, PortSet, Principal, Role, SystemClock};
+use orch_ports::{
+    AgentEndpoint, FixedRegistry, NoAccountErase, NoModel, PortSet, Principal, Role, SystemClock,
+};
 use serde_json::{Value, json};
 
 type Stack = PortSet<
@@ -108,6 +110,7 @@ async fn nothing_a_prompt_holds_is_in_any_log_line() {
     .unwrap();
     let stack: Stack = PortSet {
         prompt_signer: orch_ports::NoPromptSigner,
+        account_erase: NoAccountErase,
         artifacts: MemoryArtifacts::new(),
         store: MemoryStore::new(),
         wakeup: MemoryWakeup::new(),

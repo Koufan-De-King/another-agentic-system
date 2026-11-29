@@ -38,8 +38,8 @@ use orch_ports::memory::{
 };
 use orch_ports::{
     AgentEndpoint, CredentialBroker, CredentialError, CredentialLease, CredentialRef, EgressPolicy,
-    EgressRefusal, FixedRegistry, IdGen, KeepsCredentials, NoArtifacts, NoBroker, NoModel,
-    NoUserToolServers, OAuthStart, OAuthState, PortSet, RedirectUri, Role, ServerRevision,
+    EgressRefusal, FixedRegistry, IdGen, KeepsCredentials, NoAccountErase, NoArtifacts, NoBroker,
+    NoModel, NoUserToolServers, OAuthStart, OAuthState, PortSet, RedirectUri, Role, ServerRevision,
     StoredServer, ToolDef, ToolSecret, ToolServerClient, UserAuth, UserToolServer,
     UserToolServerId, UserToolServerState, UserToolServerStore, UserToolServerStoreError,
     UserTools,
@@ -639,6 +639,7 @@ impl Rig {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     store: store.clone(),
                     wakeup: MemoryWakeup::new(),
                     agents: ScriptedAgent::new(),

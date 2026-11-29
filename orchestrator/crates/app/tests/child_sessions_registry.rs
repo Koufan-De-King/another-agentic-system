@@ -17,8 +17,8 @@ use orch_ports::memory::{
     MemoryRegistry, MemoryStore, MemoryWakeup, ScriptedAgent, ScriptedModel, SeqIds,
 };
 use orch_ports::{
-    AgentAudience, AgentEndpoint, CompositeRegistry, FixedRegistry, PortSet, Principal,
-    RegistryEntry, SystemClock, ThreadStore,
+    AgentAudience, AgentEndpoint, CompositeRegistry, FixedRegistry, NoAccountErase, PortSet,
+    Principal, RegistryEntry, SystemClock, ThreadStore,
 };
 use serde_json::json;
 use support::*;
@@ -42,6 +42,7 @@ fn app_over(w: &World, registry: &MemoryRegistry) -> Arc<RegistryApp> {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),

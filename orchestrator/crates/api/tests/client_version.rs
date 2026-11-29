@@ -10,7 +10,7 @@ use orch_app::{AgentDirectory, App, AppConfig};
 use orch_auth_jwt::testkit::TestIdp;
 use orch_auth_jwt::{JwtAuth, JwtConfig};
 use orch_ports::memory::{MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
-use orch_ports::{PortSet, SystemClock};
+use orch_ports::{NoAccountErase, PortSet, SystemClock};
 use reqwest::StatusCode;
 use serde_json::Value;
 use tokio::task::JoinHandle;
@@ -36,6 +36,7 @@ async fn serve(min: Option<&str>) -> Server {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: MemoryStore::new(),
                 wakeup: MemoryWakeup::new(),

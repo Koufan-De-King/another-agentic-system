@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use orch_api::{ApiConfig, SurfaceRoutes, router_with_surfaces};
 use orch_app::{AgentDirectory, App, AppConfig};
 use orch_ports::memory::{FixedClock, MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
-use orch_ports::{InboxItem, PortSet, ThreadStore};
+use orch_ports::{InboxItem, NoAccountErase, PortSet, ThreadStore};
 
 /// 2026-09-30T12:00:00Z, the time the clock starts at.
 pub const NOW: i64 = 1_790_769_600;
@@ -41,6 +41,7 @@ impl Rig {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     artifacts: orch_ports::NoArtifacts,
                     store: store.clone(),
                     wakeup: MemoryWakeup::new(),

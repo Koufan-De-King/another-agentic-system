@@ -25,7 +25,8 @@ use orch_core::{
 use orch_ports::memory::{Call, MemoryArtifacts, MemoryStore, MemoryWakeup, ScriptedAgent};
 use orch_ports::memory::{ScriptedModel, SendCall, SeqIds};
 use orch_ports::{
-    ArtifactKey, ArtifactStore, FixedRegistry, NoArtifacts, PortSet, PresignedPut, SystemClock,
+    ArtifactKey, ArtifactStore, FixedRegistry, NoAccountErase, NoArtifacts, PortSet, PresignedPut,
+    SystemClock,
 };
 use orch_thread_token::{ThreadToolsKeys, UploadClaims, mint_upload_id};
 use secrecy::SecretString;
@@ -68,6 +69,7 @@ fn app_with<X: ArtifactStore>(
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: store,
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),

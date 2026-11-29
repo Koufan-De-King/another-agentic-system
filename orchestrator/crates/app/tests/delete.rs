@@ -23,8 +23,8 @@ use orch_ports::memory::{
 };
 use orch_ports::{
     ArtifactError, ArtifactKey, ArtifactMeta, ArtifactStore, ByteStream, FixedRegistry, InboxId,
-    InboxPayload, InboxStatus, NewInbox, PortSet, Principal, Role, SystemClock, ThreadListing,
-    ThreadStore, Topic, Wakeup,
+    InboxPayload, InboxStatus, NewInbox, NoAccountErase, PortSet, Principal, Role, SystemClock,
+    ThreadListing, ThreadStore, Topic, Wakeup,
 };
 use support::*;
 use tokio_util::sync::CancellationToken;
@@ -92,6 +92,7 @@ fn app_with<X: ArtifactStore>(w: &World, files: X, policy: Policy) -> Arc<DApp<X
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: files,
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),

@@ -12,7 +12,7 @@ use orch_app::{
     GateRules, Inbound, Layer, NewThread, THREAD_GATE_KEY, known_sources, pending_reason,
 };
 use orch_core::{AgentId, CheckSource, Classify, ErrorClass, GatePolicy, ThreadId};
-use orch_ports::{AgentEndpoint, PortSet, SystemClock, ThreadListing};
+use orch_ports::{AgentEndpoint, NoAccountErase, PortSet, SystemClock, ThreadListing};
 use serde_json::json;
 use support::*;
 
@@ -752,6 +752,7 @@ fn try_app(w: &World, cfg: AppConfig) -> Result<TestApp, GateError> {
     App::new(
         PortSet {
             prompt_signer: orch_ports::NoPromptSigner,
+            account_erase: NoAccountErase,
             artifacts: orch_ports::NoArtifacts,
             store: w.store.clone(),
             wakeup: w.wakeup.clone(),

@@ -43,7 +43,8 @@ use orch_app::{
 use orch_core::BoxError;
 use orch_credential_broker::{RunLeaseBroker, SharedTokens};
 use orch_ports::{
-    AgentTransport, CompositeRegistry, FixedRegistry, PortSet, SystemClock, UuidV7Ids,
+    AgentTransport, CompositeRegistry, FixedRegistry, NoAccountErase, PortSet, SystemClock,
+    UuidV7Ids,
 };
 use orch_store_postgres::{PgRunBindings, PgStore, PgWakeup};
 use secrecy::ExposeSecret as _;
@@ -634,6 +635,7 @@ async fn setup(cfg: &Config) -> anyhow::Result<Shared> {
                 // The prompt signer the file selected, if any (ADR 0087): ANR-1431 is its first
                 // user, and nothing reads it yet.
                 prompt_signer: cfg.prompt_signer.clone(),
+                account_erase: NoAccountErase,
             },
             directory,
             app_config,

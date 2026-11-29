@@ -20,7 +20,7 @@ use orch_ports::memory::{
 };
 use orch_ports::{
     AgentEndpoint, Arrangement, Commit, FixedRegistry, ForkOrigin, NewEvent, NewThreadRecord,
-    NoModel, PortSet, Principal, Role, SystemClock, ThreadStore,
+    NoAccountErase, NoModel, PortSet, Principal, Role, SystemClock, ThreadStore,
 };
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -188,6 +188,7 @@ impl Harness {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     artifacts: MemoryArtifacts::new(),
                     store: MemoryStore::new(),
                     wakeup: MemoryWakeup::new(),

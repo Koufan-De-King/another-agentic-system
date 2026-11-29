@@ -24,8 +24,8 @@ use orch_core::{
 };
 use orch_ports::memory::Call;
 use orch_ports::{
-    Clock as _, OutboxItem, OutboxKind, OutboxPayload, OutboxStatus, PortSet, Principal, Role,
-    SystemClock, ThreadStore,
+    Clock as _, NoAccountErase, OutboxItem, OutboxKind, OutboxPayload, OutboxStatus, PortSet,
+    Principal, Role, SystemClock, ThreadStore,
 };
 use serde_json::json;
 use support::*;
@@ -65,6 +65,7 @@ fn app_with_roles(w: &World) -> Arc<TestApp> {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),

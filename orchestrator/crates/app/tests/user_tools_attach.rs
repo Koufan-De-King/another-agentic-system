@@ -28,10 +28,10 @@ use orch_ports::memory::{
 };
 use orch_ports::{
     AgentEndpoint, CredentialBroker, CredentialError, CredentialLease, CredentialRef, EgressPolicy,
-    FixedRegistry, HostPattern, KeepsCredentials, NoArtifacts, NoBroker, NoModel, OAuthStart,
-    OAuthState, PortSet, Principal, RedirectUri, RefuseAll, Role, SystemClock, ToolSecret,
-    UserAuth, UserToolServer, UserToolServerId, UserToolServerState, UserToolServerStore,
-    UserTools,
+    FixedRegistry, HostPattern, KeepsCredentials, NoAccountErase, NoArtifacts, NoBroker, NoModel,
+    OAuthStart, OAuthState, PortSet, Principal, RedirectUri, RefuseAll, Role, SystemClock,
+    ToolSecret, UserAuth, UserToolServer, UserToolServerId, UserToolServerState,
+    UserToolServerStore, UserTools,
 };
 
 // ------------------------------------------------------------------------------ the doubles
@@ -206,6 +206,7 @@ impl Rig {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     store: MemoryStore::new(),
                     wakeup: MemoryWakeup::new(),
                     agents: ScriptedAgent::new(),
@@ -824,6 +825,7 @@ async fn a_fork_in_a_deployment_that_turned_the_feature_off_detaches_a_persons_s
     let off = App::new(
         PortSet {
             prompt_signer: orch_ports::NoPromptSigner,
+            account_erase: NoAccountErase,
             store: on.app.ports().store.clone(),
             wakeup: MemoryWakeup::new(),
             agents: ScriptedAgent::new(),

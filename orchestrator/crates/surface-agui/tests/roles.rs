@@ -17,7 +17,8 @@ use orch_app::{
 use orch_core::AgentId;
 use orch_ports::memory::{MemoryAuth, MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
 use orch_ports::{
-    AgentEndpoint, FixedRegistry, NoArtifacts, NoModel, PortSet, Principal, Role, SystemClock,
+    AgentEndpoint, FixedRegistry, NoAccountErase, NoArtifacts, NoModel, PortSet, Principal, Role,
+    SystemClock,
 };
 use serde_json::Value;
 use support::{Stream, fast_dispatcher, input, new_thread_id, resp_of};
@@ -102,6 +103,7 @@ impl Rig {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     artifacts: NoArtifacts,
                     store: MemoryStore::new(),
                     wakeup: MemoryWakeup::new(),

@@ -26,8 +26,8 @@ use orch_ports::memory::{
 };
 use orch_ports::{
     AgentEndpoint, ArtifactError, ArtifactHead, ArtifactKey, ArtifactMeta, ArtifactStore,
-    ByteStream, Commit, FixedRegistry, NewEvent, NoModel, PortSet, PresignedGet, PresignedPut,
-    Principal, ResponseOverrides, Role, SystemClock, ThreadStore,
+    ByteStream, Commit, FixedRegistry, NewEvent, NoAccountErase, NoModel, PortSet, PresignedGet,
+    PresignedPut, Principal, ResponseOverrides, Role, SystemClock, ThreadStore,
 };
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -299,6 +299,7 @@ impl Harness {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     artifacts: bucket.clone(),
                     store: store.clone(),
                     wakeup: MemoryWakeup::new(),

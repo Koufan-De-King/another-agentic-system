@@ -23,8 +23,8 @@ use orch_core::{
 };
 use orch_ports::memory::{MemoryStore, MemoryWakeup, ScriptedModel};
 use orch_ports::{
-    AgentEndpoint, InboxItem, InboxLease, InboxPayload, PortSet, Ports, SystemClock, ThreadStore,
-    UuidV7Ids, Wakeup,
+    AgentEndpoint, InboxItem, InboxLease, InboxPayload, NoAccountErase, PortSet, Ports,
+    SystemClock, ThreadStore, UuidV7Ids, Wakeup,
 };
 use orch_store_postgres::sql::query_as;
 use orch_store_postgres::{PgStore, PgWakeup};
@@ -687,6 +687,7 @@ impl World {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     artifacts: self.artifacts.clone(),
                     store,
                     wakeup,

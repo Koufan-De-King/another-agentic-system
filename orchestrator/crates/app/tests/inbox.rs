@@ -19,7 +19,8 @@ use orch_core::{
 };
 use orch_ports::memory::{FixedClock, MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
 use orch_ports::{
-    InboxPayload, InboxStatus, NewTimer, PortSet, StoreError, TIMER_SOURCE, ThreadStore,
+    InboxPayload, InboxStatus, NewTimer, NoAccountErase, PortSet, StoreError, TIMER_SOURCE,
+    ThreadStore,
 };
 use serde_json::json;
 use support::{alice, directory, eventually, target};
@@ -65,6 +66,7 @@ impl Rig {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     artifacts: orch_ports::NoArtifacts,
                     store: store.clone(),
                     wakeup: MemoryWakeup::new(),
@@ -1228,6 +1230,7 @@ async fn a_watch_that_lands_between_the_lookup_and_the_park_is_not_missed() {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: store.clone(),
                 wakeup: MemoryWakeup::new(),

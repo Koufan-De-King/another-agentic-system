@@ -22,7 +22,8 @@ use orch_core::{
 };
 use orch_ports::memory::{Call, SendCall};
 use orch_ports::{
-    AgentEndpoint, OutboxPayload, OutboxStatus, PortSet, Role, SystemClock, ThreadStore,
+    AgentEndpoint, NoAccountErase, OutboxPayload, OutboxStatus, PortSet, Role, SystemClock,
+    ThreadStore,
 };
 use serde_json::json;
 use support::*;
@@ -582,6 +583,7 @@ fn lost_registry_app(w: &World, cap: Option<AccessTier>) -> Arc<TestApp> {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),

@@ -27,10 +27,10 @@ use orch_ports::memory::{
     MemoryWakeup, ScriptedAgent, SeqIds,
 };
 use orch_ports::{
-    EgressPolicy, NoArtifacts, NoBroker, NoModel, NoUserToolServers, PortSet, Principal, Role,
-    ServerRevision, StoredServer, SystemClock, UserAuth, UserToolPorts, UserToolServer,
-    UserToolServerId, UserToolServerState, UserToolServerStore, UserToolServerStoreError,
-    UserTools,
+    EgressPolicy, NoAccountErase, NoArtifacts, NoBroker, NoModel, NoUserToolServers, PortSet,
+    Principal, Role, ServerRevision, StoredServer, SystemClock, UserAuth, UserToolPorts,
+    UserToolServer, UserToolServerId, UserToolServerState, UserToolServerStore,
+    UserToolServerStoreError, UserTools,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -408,6 +408,7 @@ impl Harness {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     store: MemoryStore::new(),
                     wakeup: MemoryWakeup::new(),
                     agents: ScriptedAgent::new(),

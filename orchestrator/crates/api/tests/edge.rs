@@ -14,7 +14,7 @@ use orch_app::{AgentDirectory, AgentEntry, App, AppConfig, NewThread};
 use orch_auth_header::HeaderAuth;
 use orch_core::{AgentId, AgentTarget, Input, ThreadId, UserId};
 use orch_ports::memory::{MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
-use orch_ports::{AgentEndpoint, PortSet, Principal, SystemClock};
+use orch_ports::{AgentEndpoint, NoAccountErase, PortSet, Principal, SystemClock};
 use tokio::task::JoinHandle;
 
 type Stack = PortSet<
@@ -64,6 +64,7 @@ fn new_app_with(auth: HeaderAuth) -> Arc<App<Stack>> {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: MemoryStore::new(),
                 wakeup: MemoryWakeup::new(),

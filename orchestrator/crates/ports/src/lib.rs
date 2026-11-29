@@ -100,7 +100,7 @@ pub mod memory;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 
-pub use account_erase::{AccountErase, EraseError, EraseOutcome};
+pub use account_erase::{AccountErase, EraseError, EraseOutcome, NoAccountErase};
 pub use agent::{
     AgentCardInfo, AgentClient, AgentEndpoint, AgentEnvelope, AgentError, AgentStream,
     AgentTransport, AttachmentLinks, IdemKey, MentionInfo, PresignedLinks, PromptRequest,

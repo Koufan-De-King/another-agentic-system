@@ -75,6 +75,24 @@ pub enum EraseError {
     },
 }
 
+/// The erase of a deployment that has none: every call is refused as [`EraseError::Unavailable`],
+/// so the route answers 503 and nothing is touched. The default of [`PortSet`](crate::PortSet).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoAccountErase;
+
+impl AccountErase for NoAccountErase {
+    async fn erase(
+        &self,
+        _account: &UserId,
+        _now: Timestamp,
+        _keep_days: u32,
+    ) -> Result<EraseOutcome, EraseError> {
+        Err(EraseError::Unavailable {
+            detail: "no account erase is configured".to_owned(),
+        })
+    }
+}
+
 impl Classify for EraseError {
     fn class(&self) -> ErrorClass {
         match self {

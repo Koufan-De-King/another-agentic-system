@@ -26,8 +26,8 @@ use orch_ports::memory::{
     MemoryRegistry, MemoryStore, MemoryWakeup, ScriptedAgent, ScriptedModel, SeqIds,
 };
 use orch_ports::{
-    AgentAudience, AgentEndpoint, CompositeRegistry, FixedRegistry, PortSet, Principal,
-    RegistryEntry, Role, SystemClock, ThreadListing, ThreadStore,
+    AgentAudience, AgentEndpoint, CompositeRegistry, FixedRegistry, NoAccountErase, PortSet,
+    Principal, RegistryEntry, Role, SystemClock, ThreadListing, ThreadStore,
 };
 use support::*;
 use tokio_util::sync::CancellationToken;
@@ -50,6 +50,7 @@ fn app_over(w: &World, registry: &MemoryRegistry, cfg: AppConfig) -> Arc<Registr
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),

@@ -19,8 +19,8 @@ use orch_api::ApiConfig;
 use orch_app::{AgentDirectory, AgentEntry, App, AppConfig, Dispatcher};
 use orch_ports::memory::{MemoryStore, MemoryWakeup};
 use orch_ports::{
-    CompositeRegistry, FixedRegistry, NoModel, OutboxStatus, PortSet, Ports as _, SystemClock,
-    ThreadStore, UuidV7Ids,
+    CompositeRegistry, FixedRegistry, NoAccountErase, NoModel, OutboxStatus, PortSet, Ports as _,
+    SystemClock, ThreadStore, UuidV7Ids,
 };
 use orch_registry_platform::{PROFILE, PlatformConfig, PlatformRegistry};
 use orch_testsupport::{
@@ -176,6 +176,7 @@ async fn world() -> World {
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: MemoryStore::new(),
                 wakeup: MemoryWakeup::new(),

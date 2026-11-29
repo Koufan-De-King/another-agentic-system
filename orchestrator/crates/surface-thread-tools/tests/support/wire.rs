@@ -23,8 +23,8 @@ use orch_ports::memory::{
     MemoryWakeup, ScriptedAgent, SeqIds,
 };
 use orch_ports::{
-    AgentEndpoint, EgressPolicy, FixedRegistry, IdGen, NoArtifacts, NoModel, PortSet, Role,
-    SystemClock, UserTools,
+    AgentEndpoint, EgressPolicy, FixedRegistry, IdGen, NoAccountErase, NoArtifacts, NoModel,
+    PortSet, Role, SystemClock, UserTools,
 };
 use orch_surface_thread_tools::{RelayTools, ThreadToolsConfig};
 use orch_tools_mcp::McpToolClient;
@@ -139,6 +139,7 @@ impl WireRig {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     store: MemoryStore::new(),
                     wakeup: MemoryWakeup::new(),
                     agents: ScriptedAgent::new(),

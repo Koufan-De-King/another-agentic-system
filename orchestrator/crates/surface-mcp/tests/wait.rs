@@ -14,7 +14,7 @@ use orch_core::{
     AgentId, AgentTarget, AgentTaskState, AgentUpdate, Input, ThreadId, ThreadState, UserId,
 };
 use orch_ports::memory::{MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
-use orch_ports::{AgentEndpoint, PortSet, SystemClock};
+use orch_ports::{AgentEndpoint, NoAccountErase, PortSet, SystemClock};
 use orch_surface_mcp::wait::{ProgressSink, WaitEnd, WaitRequest, Waited, wait_for_job};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -106,6 +106,7 @@ impl World {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     artifacts: orch_ports::NoArtifacts,
                     store: self.store.clone(),
                     wakeup: self.wakeup.clone(),

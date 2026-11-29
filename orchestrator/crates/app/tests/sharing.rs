@@ -27,7 +27,7 @@ use orch_ports::memory::{
 };
 use orch_ports::{
     AgentEndpoint, ArtifactKey, ArtifactMeta, ArtifactStore, Commit, FixedRegistry, NewEvent,
-    PortSet, Principal, Role, SharingChange, SystemClock, ThreadStore,
+    NoAccountErase, PortSet, Principal, Role, SharingChange, SystemClock, ThreadStore,
 };
 use secrecy::SecretString;
 use serde_json::Value;
@@ -1148,6 +1148,7 @@ fn file_app(w: &World, store: &MemoryArtifacts, public: PublicView) -> Arc<App<F
         App::<FilePorts>::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: store.clone(),
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),
@@ -1392,6 +1393,7 @@ fn app_on<R: orch_ports::AgentRegistry>(
         App::new(
             PortSet {
                 prompt_signer: orch_ports::NoPromptSigner,
+                account_erase: NoAccountErase,
                 artifacts: orch_ports::NoArtifacts,
                 store: w.store.clone(),
                 wakeup: w.wakeup.clone(),

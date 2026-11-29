@@ -11,7 +11,8 @@ use orch_auth_header::HeaderAuth;
 use orch_core::{AgentId, GatePolicy, ThreadId, UserId};
 use orch_ports::memory::{MemoryRegistry, MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds};
 use orch_ports::{
-    AgentEndpoint, CompositeRegistry, FixedRegistry, PortSet, Role, SystemClock, ThreadStore,
+    AgentEndpoint, CompositeRegistry, FixedRegistry, NoAccountErase, PortSet, Role, SystemClock,
+    ThreadStore,
 };
 use orch_surface_mcp::{McpConfig, TokenTable};
 use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock, ProgressNotificationParam};
@@ -161,6 +162,7 @@ impl Harness {
             App::new(
                 PortSet {
                     prompt_signer: orch_ports::NoPromptSigner,
+                    account_erase: NoAccountErase,
                     artifacts: orch_ports::NoArtifacts,
                     store: store.clone(),
                     wakeup: MemoryWakeup::new(),

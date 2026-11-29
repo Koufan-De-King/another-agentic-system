@@ -15,8 +15,8 @@ use orch_ports::memory::{
     MemoryArtifacts, MemoryAuth, MemoryStore, MemoryWakeup, ScriptedAgent, SeqIds,
 };
 use orch_ports::{
-    AgentEndpoint, Commit, FixedRegistry, NewEvent, NewThreadRecord, NoModel, PortSet, Principal,
-    Role, SystemClock, ThreadStore,
+    AgentEndpoint, Commit, FixedRegistry, NewEvent, NewThreadRecord, NoAccountErase, NoModel,
+    PortSet, Principal, Role, SystemClock, ThreadStore,
 };
 use serde_json::{Value, json};
 
@@ -107,6 +107,7 @@ async fn nothing_of_a_query_is_in_any_log_line() {
     );
     let stack: Stack = PortSet {
         prompt_signer: orch_ports::NoPromptSigner,
+        account_erase: NoAccountErase,
         artifacts: MemoryArtifacts::new(),
         store: MemoryStore::new(),
         wakeup: MemoryWakeup::new(),
