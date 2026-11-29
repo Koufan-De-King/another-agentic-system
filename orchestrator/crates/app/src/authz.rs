@@ -86,11 +86,14 @@ pub enum Permission {
     /// it chooses. Saving, reading, rendering, unsharing and deleting one's own prompts are not
     /// gated by it, so a person whose permission is taken away can still withdraw what they shared.
     PromptsShare,
+    /// `account.delete`: erase one's own account (ADR 0098). It takes no scope, and **no role holds
+    /// it by default, `admin` included**: a deployment grants it to the roles it chooses.
+    AccountDelete,
 }
 
 impl Permission {
     /// Every permission, in the order they are listed.
-    pub const ALL: [Permission; 10] = [
+    pub const ALL: [Permission; 11] = [
         Permission::AgentRead,
         Permission::AgentInvoke,
         Permission::ThreadRead,
@@ -101,6 +104,7 @@ impl Permission {
         Permission::Admin,
         Permission::ToolsUserAdd,
         Permission::PromptsShare,
+        Permission::AccountDelete,
     ];
 
     /// The name used in the configuration and by `GET /api/me`.
@@ -116,6 +120,7 @@ impl Permission {
             Permission::Admin => "admin",
             Permission::ToolsUserAdd => "tools.user.add",
             Permission::PromptsShare => "prompts.share",
+            Permission::AccountDelete => "account.delete",
         }
     }
 

@@ -2729,6 +2729,11 @@ pub enum AuthPermission {
     /// imply it**. Saving, rendering, unsharing and deleting one's own prompts are not gated by it.
     #[serde(rename = "prompts.share")]
     PromptsShare,
+    /// Erase one's own account (ADR 0098): every record the person owns, keeping only counts for a
+    /// set time. It takes no scope, and **no role holds it by default, `admin` included**: a
+    /// deployment grants it to the roles it chooses.
+    #[serde(rename = "account.delete")]
+    AccountDelete,
 }
 
 impl AuthPermission {
@@ -2745,6 +2750,7 @@ impl AuthPermission {
             AuthPermission::Admin => "admin",
             AuthPermission::ToolsUserAdd => "tools.user.add",
             AuthPermission::PromptsShare => "prompts.share",
+            AuthPermission::AccountDelete => "account.delete",
         }
     }
 }
