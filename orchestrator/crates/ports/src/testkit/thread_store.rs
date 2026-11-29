@@ -9231,4 +9231,12 @@ pub async fn a_person_under_the_limit_creates_as_before<S: ThreadStore>(store: S
         Admission::Admitted(CommitOutcome::Applied { .. })
     ));
     assert!(exists(&store, 4).await);
+    // a child is not made here, whatever the room: only `open_child_thread` makes one, and nothing
+    // of it is written
+    let (_, first) = first_message(&alice(), 5);
+    let err = store
+        .admit_create_thread(2, new_child(5, 1, "s1"), None, first)
+        .await;
+    assert_eq!(refusal(err), "child_of");
+    assert!(!exists(&store, 5).await, "the refused child made nothing");
 }

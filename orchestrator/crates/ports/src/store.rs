@@ -1320,7 +1320,9 @@ pub trait ThreadStore:
     ///
     /// The person is `new.owner`, so what is counted and what is written can never be two people.
     /// The unfinished jobs are the ones [`admit_commit`](Self::admit_commit) counts: the person's
-    /// `delegate` outbox rows that are `pending` or `inflight`. The thread is written exactly as
+    /// `delegate` outbox rows that are `pending` or `inflight`. A `new.child_of` is
+    /// [`StoreError::Refused`] `child_of`, before the room is looked at: only
+    /// [`open_child_thread`](Self::open_child_thread) makes a child. The thread is written exactly as
     /// `create_thread` or `fork_thread` writes it (an [`Admission::Admitted`] answer carries the
     /// thread and the events of its first commit, [`CommitOutcome::Applied`]). Postgres calls
     /// `orch_admit` and inserts in the same transaction, under the person's lock; SQLite counts

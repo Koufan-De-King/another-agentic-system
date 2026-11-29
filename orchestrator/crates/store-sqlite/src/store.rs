@@ -790,10 +790,6 @@ fn create(
     fork: Option<ForkOrigin>,
     first: Commit,
 ) -> Result<(ThreadRecord, Vec<Event>), StoreError> {
-    // only `open_child_thread` makes a child
-    if new.child_of.is_some() {
-        return Err(StoreError::Refused("child_of"));
-    }
     match insert_thread(conn, new, fork, first, false)? {
         ChildThread::Created { thread, events } => Ok((thread, events)),
         ChildThread::Existing(_) => Err(StoreError::corrupt("a thread that is no child exists")),
@@ -820,6 +816,10 @@ fn insert_thread_in(
     first: Commit,
     child: bool,
 ) -> Result<ChildThread, StoreError> {
+    // only `open_child_thread` makes a child
+    if new.child_of.is_some() && !child {
+        return Err(StoreError::Refused("child_of"));
+    }
     let cut = fork.map_or(0, |o| o.cut);
     let owner = new.owner.as_str().to_owned();
     let thread = new.id.0.to_string();
@@ -1923,6 +1923,11 @@ impl ThreadStore for SqliteStore {
         // below and the insert after it are one step and no other writer can get between them. Two
         // first messages at once for a person with one place left cannot both pass, and the one
         // that finds no room writes nothing (the transaction is dropped without a commit).
+        //
+        // A child is refused before the room is looked at: only `open_child_thread` makes one.
+        if new.child_of.is_some() {
+            return Err(StoreError::Refused("child_of"));
+        }
         self.call(move |conn| {
             write(conn, |tx| {
                 let owner = new.owner.as_str().to_owned();

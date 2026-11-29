@@ -1541,6 +1541,12 @@ impl ThreadStore for MemoryStore {
         // The admission lock, as for `admit_commit`: the count and the insert are one step, so two
         // first messages at once for a person with one place left cannot both pass. The insert is
         // under the same held lock and writes nothing while the answer is `NoRoom`.
+        //
+        // A child is refused before the room is looked at: only `open_child_thread` makes one, and a
+        // request that could never be written is not an answer about the person's places.
+        if new.child_of.is_some() {
+            return Err(StoreError::Refused("child_of"));
+        }
         let _admission = self.admission.lock().await;
         let mut inner = self.lock();
         let running = running_jobs(&inner, &new.owner);
