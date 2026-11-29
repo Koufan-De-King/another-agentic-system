@@ -390,3 +390,5 @@ through the permission step.
 ## The evidence behind this page
 
 What was run, where, at which commit, on which mocks, and what is *verified* or *unverified*: [the evidence page](../.agents/docs/vision.md). It is not published; this page is.
+
+<!-- proof of ANR-1682: a docs-only change must not start the heavy jobs. -->
