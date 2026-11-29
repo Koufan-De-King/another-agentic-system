@@ -16,7 +16,9 @@ use orch_app::{
 };
 use orch_core::{Classify, ErrorClass, Input, Origin, ThreadId, ThreadRecord, ThreadState, UserId};
 use orch_ports::memory::Call;
-use orch_ports::{ClaimOrder, Clock, OutboxFinal, Role, SystemClock, ThreadListing, ThreadStore as _};
+use orch_ports::{
+    ClaimOrder, Clock, OutboxFinal, Role, SystemClock, ThreadListing, ThreadStore as _,
+};
 use support::*;
 
 /// The default roles (a person without a role is a `user`), with `runs_at_once` jobs and `wait`
@@ -424,7 +426,14 @@ async fn a_forks_first_message_is_admitted() {
     let fork = chosen_id(21);
 
     let err = app
-        .fork_and_send(&alice, parent.id, fork, parent.last_seq, None, first("carry on"))
+        .fork_and_send(
+            &alice,
+            parent.id,
+            fork,
+            parent.last_seq,
+            None,
+            first("carry on"),
+        )
         .await
         .unwrap_err();
     assert_eq!(err.class(), ErrorClass::RateLimited);
@@ -435,7 +444,14 @@ async fn a_forks_first_message_is_admitted() {
 
     free_the_slots(&w).await;
     let forked = app
-        .fork_and_send(&alice, parent.id, fork, parent.last_seq, None, first("carry on"))
+        .fork_and_send(
+            &alice,
+            parent.id,
+            fork,
+            parent.last_seq,
+            None,
+            first("carry on"),
+        )
         .await
         .unwrap();
     assert!(forked.created, "with room the fork is made");

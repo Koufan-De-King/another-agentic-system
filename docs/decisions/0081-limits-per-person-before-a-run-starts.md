@@ -30,6 +30,20 @@ sidebarTitle: "0081 · Limits before a run starts"
   deployment that configures no roles, admits everything. **Not built:** a brand-new thread's first message is not admitted
   (the port has `admit_commit`, which needs the thread and its version, and no admitted `create_thread`); the wait is the
   existing commit path, not a second queue; `webhook_jobs_per_minute` and `model_calls_in_flight` are still parsed only.
+- **Slice 2026-11-29, later — a brand-new thread's first message (ANR-1650).** The gap the note above leaves is closed:
+  `ThreadStore::admit_create_thread(limit, new, fork, first) -> Admission` counts the person's unfinished jobs and writes the
+  thread — a fork too, when `fork: Option<ForkOrigin>` names where it is cut from — **in one transaction**, which is what
+  decision 3 asks for: the job is "created … in the same transaction when there is room", never a count taken before a create
+  in a transaction of its own, or two first messages at once would both pass. Postgres calls `orch_admit` in the transaction
+  that inserts, under the person's lock; SQLite counts inside its single writer's transaction; memory under its admission
+  lock. With no room **nothing is written at all** — no thread, no event, no outbox row — and the answer is the same
+  `NoRoom { running }` → wait, then park as `RateLimited` that decision 4 fixes. It is wired where a thread is created with a
+  message: `App::create_thread_as`, which is what every surface that creates one goes through (`POST` of an AG-UI run on a
+  new thread, the MCP server, the embed), and `App::fork_thread` (`fork_and_send`); the chat API has no `POST /api/threads`
+  of its own. The store conformance kit holds it on all three stores (`two_first_messages_at_once_one_passes`,
+  `a_person_under_the_limit_creates_as_before`), and `orch-app`'s `tests/admission.rs` holds the wiring. A child session
+  (`open_child_thread`) is not admitted: it is opened as one round of a job the person already holds a place for, and the
+  delegation it writes is counted by the next admission of theirs, as any `delegate` row is.
 
 ## Context
 

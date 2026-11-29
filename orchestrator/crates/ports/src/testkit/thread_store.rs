@@ -9103,7 +9103,10 @@ pub async fn two_first_messages_at_once_one_passes<S: ThreadStore>(store: S) {
             let owner = owner.clone();
             async move {
                 let (new, first) = first_message(&owner, n);
-                store.admit_create_thread(1, new, None, first).await.unwrap()
+                store
+                    .admit_create_thread(1, new, None, first)
+                    .await
+                    .unwrap()
             }
         };
         let (x, y) = tokio::join!(open(a), open(b));
@@ -9153,11 +9156,7 @@ pub async fn two_first_messages_at_once_one_passes<S: ThreadStore>(store: S) {
         );
         // and the one that was admitted is whole: its message and its delegation
         assert_eq!(
-            store
-                .list_events(kept, 0, 10)
-                .await
-                .unwrap()
-                .len(),
+            store.list_events(kept, 0, 10).await.unwrap().len(),
             1,
             "round {round}: the admitted thread holds its first message"
         );
@@ -9210,7 +9209,11 @@ pub async fn a_person_under_the_limit_creates_as_before<S: ThreadStore>(store: S
     );
     assert!(!exists(&store, 3).await, "the refused create made nothing");
     assert!(
-        store.list_events(thread_id(3), 0, 10).await.unwrap().is_empty(),
+        store
+            .list_events(thread_id(3), 0, 10)
+            .await
+            .unwrap()
+            .is_empty(),
         "and wrote no event"
     );
     assert_eq!(

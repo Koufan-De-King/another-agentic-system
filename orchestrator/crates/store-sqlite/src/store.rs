@@ -824,198 +824,197 @@ fn insert_thread_in(
     let owner = new.owner.as_str().to_owned();
     let thread = new.id.0.to_string();
     if child && let Some(of) = &new.child_of {
-            let parent = row_opt(
-                tx,
-                "SELECT child_of IS NOT NULL AS is_child FROM threads WHERE id = ?1 AND owner = ?2",
-                &[&of.thread.0.to_string(), &owner],
-                |row| row.get::<_, bool>(0).map_err(store_err),
-            )?;
-            let Some(is_child) = parent else {
-                return Err(StoreError::NotFound);
-            };
-            if is_child {
-                return Err(StoreError::Refused("nested_child"));
-            }
-            let found = row_opt(
-                tx,
-                &format!(
-                    "SELECT {THREAD_COLS} FROM threads WHERE child_of = ?1 AND child_session = ?2"
-                ),
-                &[&of.thread.0.to_string(), &of.session],
-                thread_from_row,
-            )?;
-            if let Some(record) = found {
-                return Ok(ChildThread::Existing(record));
-            }
-        }
-        if let Some(origin) = fork {
-            let parent = row_opt(
-                tx,
-                "SELECT last_seq FROM threads WHERE id = ?1 AND owner = ?2",
-                &[&origin.parent.0.to_string(), &owner],
-                |row| row.get::<_, i64>(0).map_err(store_err),
-            )?;
-            let Some(last_seq) = parent else {
-                return Err(StoreError::NotFound);
-            };
-            if origin.cut < 0 || last_seq < origin.cut {
-                return Err(StoreError::corrupt("the cut is beyond the parent's log"));
-            }
-        }
-        if let Some(parent) = new.rail_parent {
-            let top_level = row_opt(
-                tx,
-                "SELECT 1 FROM threads WHERE id = ?1 AND owner = ?2 AND rail_parent IS NULL",
-                &[&parent.0.to_string(), &owner],
-                |_| Ok(()),
-            )?;
-            if top_level.is_none() {
-                return Err(StoreError::corrupt(
-                    "a thread is nested under a top-level thread of its owner's",
-                ));
-            }
-        }
-        let hidden = fork.is_some_and(|o| o.kind == ForkKind::Edit);
-        let rail_rank = if new.rail_parent.is_some() || hidden {
-            // a row the list does not rank: it takes the rank of the first, and burns no key
-            lowest_rank(tx, &owner, None)?.unwrap_or_else(|| "i".to_owned())
-        } else {
-            new_rank(tx, &owner, new.id, Place::Top)?
+        let parent = row_opt(
+            tx,
+            "SELECT child_of IS NOT NULL AS is_child FROM threads WHERE id = ?1 AND owner = ?2",
+            &[&of.thread.0.to_string(), &owner],
+            |row| row.get::<_, bool>(0).map_err(store_err),
+        )?;
+        let Some(is_child) = parent else {
+            return Err(StoreError::NotFound);
         };
-        let description = new.description.as_deref().filter(|d| !d.is_empty());
-        let job = job_json(first.job.as_ref().unwrap_or(&Job::default()))?;
-        let state = enum_str(&first.new_state)?;
-        let now = to_db(new.now)?;
-        let inserted = tx.execute(
-            "INSERT INTO threads (id, owner, title, description, agent_id, release, state, job, \
+        if is_child {
+            return Err(StoreError::Refused("nested_child"));
+        }
+        let found = row_opt(
+            tx,
+            &format!(
+                "SELECT {THREAD_COLS} FROM threads WHERE child_of = ?1 AND child_session = ?2"
+            ),
+            &[&of.thread.0.to_string(), &of.session],
+            thread_from_row,
+        )?;
+        if let Some(record) = found {
+            return Ok(ChildThread::Existing(record));
+        }
+    }
+    if let Some(origin) = fork {
+        let parent = row_opt(
+            tx,
+            "SELECT last_seq FROM threads WHERE id = ?1 AND owner = ?2",
+            &[&origin.parent.0.to_string(), &owner],
+            |row| row.get::<_, i64>(0).map_err(store_err),
+        )?;
+        let Some(last_seq) = parent else {
+            return Err(StoreError::NotFound);
+        };
+        if origin.cut < 0 || last_seq < origin.cut {
+            return Err(StoreError::corrupt("the cut is beyond the parent's log"));
+        }
+    }
+    if let Some(parent) = new.rail_parent {
+        let top_level = row_opt(
+            tx,
+            "SELECT 1 FROM threads WHERE id = ?1 AND owner = ?2 AND rail_parent IS NULL",
+            &[&parent.0.to_string(), &owner],
+            |_| Ok(()),
+        )?;
+        if top_level.is_none() {
+            return Err(StoreError::corrupt(
+                "a thread is nested under a top-level thread of its owner's",
+            ));
+        }
+    }
+    let hidden = fork.is_some_and(|o| o.kind == ForkKind::Edit);
+    let rail_rank = if new.rail_parent.is_some() || hidden {
+        // a row the list does not rank: it takes the rank of the first, and burns no key
+        lowest_rank(tx, &owner, None)?.unwrap_or_else(|| "i".to_owned())
+    } else {
+        new_rank(tx, &owner, new.id, Place::Top)?
+    };
+    let description = new.description.as_deref().filter(|d| !d.is_empty());
+    let job = job_json(first.job.as_ref().unwrap_or(&Job::default()))?;
+    let state = enum_str(&first.new_state)?;
+    let now = to_db(new.now)?;
+    let inserted = tx.execute(
+        "INSERT INTO threads (id, owner, title, description, agent_id, release, state, job, \
              version, last_seq, created_at, updated_at, forked_from, forked_at, fork_kind, \
              rail_parent, rail_rank, child_of, child_session, search_fold) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?10, ?11, ?12, ?13, ?14, ?15, \
              ?16, ?17, ?18)",
-            params![
-                thread,
-                owner,
-                new.title,
-                description,
-                new.target.agent_id.as_str(),
-                new.target.release.as_deref(),
-                state,
-                job,
-                cut,
-                now,
-                fork.map(|o| o.parent.0.to_string()),
-                fork.map(|o| o.cut),
-                fork.map(|o| o.kind.as_str()),
-                new.rail_parent.map(|p| p.0.to_string()),
-                rail_rank,
-                new.child_of.as_ref().map(|of| of.thread.0.to_string()),
-                new.child_of.as_ref().map(|of| of.session.as_str()),
-                orch_core::search::FOLD_VERSION,
-            ],
-        );
-        if let Err(e) = inserted {
-            // another caller opened this session between our look and our insert: it won, and the
-            // thread it made is the answer
-            if unique_on(&e, "threads.child_of")
-                && let Some(of) = &new.child_of
-            {
-                return row_opt(
-                    tx,
-                    &format!(
-                        "SELECT {THREAD_COLS} FROM threads \
-                         WHERE child_of = ?1 AND child_session = ?2"
-                    ),
-                    &[&of.thread.0.to_string(), &of.session],
-                    thread_from_row,
-                )?
-                .map(ChildThread::Existing)
-                // gone again already (the winner and its parent were deleted): as if the parent
-                // were missing
-                .ok_or(StoreError::NotFound);
-            }
-            return Err(if unique_on(&e, "") {
-                StoreError::corrupt("thread id already exists")
-            } else {
-                store_err(e)
-            });
-        }
-        exec(
-            tx,
-            "INSERT INTO a2a_bindings (thread_id, agent_id, context_id, updated_at) \
-             VALUES (?1, ?2, ?3, ?4)",
-            &[
-                &thread,
-                &new.target.agent_id.as_str(),
-                &new.context_id.as_deref(),
-                &now,
-            ],
-        )?;
-        if let Some(update) = &first.binding {
-            update_binding(tx, new.id, update, first.now)?;
-        }
-        let has_outbox = !first.outbox.is_empty();
-        if let Some(origin) = fork {
-            // The parent's events as they are: the same seq, time, actor and data. Events up to the
-            // cut never change.
-            let copied = exec(
+        params![
+            thread,
+            owner,
+            new.title,
+            description,
+            new.target.agent_id.as_str(),
+            new.target.release.as_deref(),
+            state,
+            job,
+            cut,
+            now,
+            fork.map(|o| o.parent.0.to_string()),
+            fork.map(|o| o.cut),
+            fork.map(|o| o.kind.as_str()),
+            new.rail_parent.map(|p| p.0.to_string()),
+            rail_rank,
+            new.child_of.as_ref().map(|of| of.thread.0.to_string()),
+            new.child_of.as_ref().map(|of| of.session.as_str()),
+            orch_core::search::FOLD_VERSION,
+        ],
+    );
+    if let Err(e) = inserted {
+        // another caller opened this session between our look and our insert: it won, and the
+        // thread it made is the answer
+        if unique_on(&e, "threads.child_of")
+            && let Some(of) = &new.child_of
+        {
+            return row_opt(
                 tx,
-                "INSERT INTO events (thread_id, seq, at, kind, actor, data) \
+                &format!(
+                    "SELECT {THREAD_COLS} FROM threads \
+                         WHERE child_of = ?1 AND child_session = ?2"
+                ),
+                &[&of.thread.0.to_string(), &of.session],
+                thread_from_row,
+            )?
+            .map(ChildThread::Existing)
+            // gone again already (the winner and its parent were deleted): as if the parent
+            // were missing
+            .ok_or(StoreError::NotFound);
+        }
+        return Err(if unique_on(&e, "") {
+            StoreError::corrupt("thread id already exists")
+        } else {
+            store_err(e)
+        });
+    }
+    exec(
+        tx,
+        "INSERT INTO a2a_bindings (thread_id, agent_id, context_id, updated_at) \
+             VALUES (?1, ?2, ?3, ?4)",
+        &[
+            &thread,
+            &new.target.agent_id.as_str(),
+            &new.context_id.as_deref(),
+            &now,
+        ],
+    )?;
+    if let Some(update) = &first.binding {
+        update_binding(tx, new.id, update, first.now)?;
+    }
+    let has_outbox = !first.outbox.is_empty();
+    if let Some(origin) = fork {
+        // The parent's events as they are: the same seq, time, actor and data. Events up to the
+        // cut never change.
+        let copied = exec(
+            tx,
+            "INSERT INTO events (thread_id, seq, at, kind, actor, data) \
                  SELECT ?1, seq, at, kind, actor, data FROM events \
                  WHERE thread_id = ?2 AND seq <= ?3",
-                &[&thread, &origin.parent.0.to_string(), &origin.cut],
-            )?;
-            if i64::try_from(copied).ok() != Some(origin.cut) {
-                return Err(StoreError::corrupt(
-                    "the parent's log has a gap before the cut",
-                ));
-            }
+            &[&thread, &origin.parent.0.to_string(), &origin.cut],
+        )?;
+        if i64::try_from(copied).ok() != Some(origin.cut) {
+            return Err(StoreError::corrupt(
+                "the parent's log has a gap before the cut",
+            ));
         }
-        let events = insert_events(tx, new.id, cut + 1, first.events)?;
-        // The usage ledger, in the transaction of the events (ADR 0065); what a fork copied was
-        // counted in its parent, so only the events of its own are folded in.
-        usage::fold_events(tx, &new.owner, &events)?;
-        // The search index, in the same transaction (ADR 0068): what a fork copied is indexed from
-        // the fork's own log (the parent's rows may no longer hold a message it replaced), then the
-        // events of its own.
-        let search_reached = if cut > 0 {
-            search::catch_up_before_commit(tx, new.id, &new.owner, 0, cut)?
-        } else {
-            0
-        };
-        search::index_events(tx, new.id, &new.owner, &events)?;
-        search::write_thread_keys(tx, new.id, "title", &search::keys_of(Some(&new.title)))?;
-        search::write_thread_keys(tx, new.id, "description", &search::keys_of(description))?;
-        insert_outbox(tx, new.id, &owner, first.outbox, first.now)?;
-        let rearmed =
-            insert_watches_and_timers(tx, new.id, &first.watches, first.timers, first.now)?;
-        let last_seq = cut + i64::try_from(events.len()).unwrap_or(i64::MAX - cut);
-        // The ledger is through the whole log: what a fork copied was counted in its parent, and
-        // `usage_counted_through` says the same with the cut.
-        let search_through = if search_reached >= cut {
-            last_seq
-        } else {
-            search_reached
-        };
-        let record = row_opt(
-            tx,
-            &format!(
-                "UPDATE threads SET last_seq = ?2, usage_through = ?2, search_through = ?3, \
+    }
+    let events = insert_events(tx, new.id, cut + 1, first.events)?;
+    // The usage ledger, in the transaction of the events (ADR 0065); what a fork copied was
+    // counted in its parent, so only the events of its own are folded in.
+    usage::fold_events(tx, &new.owner, &events)?;
+    // The search index, in the same transaction (ADR 0068): what a fork copied is indexed from
+    // the fork's own log (the parent's rows may no longer hold a message it replaced), then the
+    // events of its own.
+    let search_reached = if cut > 0 {
+        search::catch_up_before_commit(tx, new.id, &new.owner, 0, cut)?
+    } else {
+        0
+    };
+    search::index_events(tx, new.id, &new.owner, &events)?;
+    search::write_thread_keys(tx, new.id, "title", &search::keys_of(Some(&new.title)))?;
+    search::write_thread_keys(tx, new.id, "description", &search::keys_of(description))?;
+    insert_outbox(tx, new.id, &owner, first.outbox, first.now)?;
+    let rearmed = insert_watches_and_timers(tx, new.id, &first.watches, first.timers, first.now)?;
+    let last_seq = cut + i64::try_from(events.len()).unwrap_or(i64::MAX - cut);
+    // The ledger is through the whole log: what a fork copied was counted in its parent, and
+    // `usage_counted_through` says the same with the cut.
+    let search_through = if search_reached >= cut {
+        last_seq
+    } else {
+        search_reached
+    };
+    let record = row_opt(
+        tx,
+        &format!(
+            "UPDATE threads SET last_seq = ?2, usage_through = ?2, search_through = ?3, \
                  updated_at = ?4 WHERE id = ?1 RETURNING {THREAD_COLS}"
-            ),
-            &[&thread, &last_seq, &search_through, &to_db(first.now)?],
-            thread_from_row,
-        )?
-        .ok_or(StoreError::NotFound)?;
-        if has_outbox || rearmed {
-            // The wakeup of this store is in process (ADR 0076 decision 3) and is a later
-            // milestone's port. Nothing is lost meanwhile: the dispatcher and the inbox worker read
-            // what is due when they look.
-            tracing::trace!(thread = %new.id, "outbox or inbox rows changed");
-        }
-        Ok(ChildThread::Created {
-            thread: record,
-            events,
-        })
+        ),
+        &[&thread, &last_seq, &search_through, &to_db(first.now)?],
+        thread_from_row,
+    )?
+    .ok_or(StoreError::NotFound)?;
+    if has_outbox || rearmed {
+        // The wakeup of this store is in process (ADR 0076 decision 3) and is a later
+        // milestone's port. Nothing is lost meanwhile: the dispatcher and the inbox worker read
+        // what is due when they look.
+        tracing::trace!(thread = %new.id, "outbox or inbox rows changed");
+    }
+    Ok(ChildThread::Created {
+        thread: record,
+        events,
+    })
 }
 
 /// Inserts `events` as `first_seq..`, returning them as stored.
@@ -1946,9 +1945,9 @@ impl ThreadStore for SqliteStore {
                             events,
                         }))
                     }
-                    ChildThread::Existing(_) => Err(StoreError::corrupt(
-                        "a thread that is no child exists",
-                    )),
+                    ChildThread::Existing(_) => {
+                        Err(StoreError::corrupt("a thread that is no child exists"))
+                    }
                 }
             })
         })

@@ -24,9 +24,8 @@ use orch_ports::{
     ArtifactStore, BindingUpdate, ByteStream, Clock, Commit, CommitOutcome, ForkOrigin, IdGen,
     InboxFinal, InboxId, InboxLease, InboxPayload, Lease, NewEvent, NewInbox, NewOutbox,
     NewThreadRecord, NewTimer, OutboxFinal, OutboxKind, OutboxPayload, OutboxStats, Ports,
-    RedirectUri,
-    RegistryEntry, SharingChange, SourceStatus, StoreError, TIMER_SOURCE, ThreadListing,
-    ThreadStore, Topic, Wakeup,
+    RedirectUri, RegistryEntry, SharingChange, SourceStatus, StoreError, TIMER_SOURCE,
+    ThreadListing, ThreadStore, Topic, Wakeup,
 };
 use tokio::time::Instant;
 
@@ -1443,11 +1442,9 @@ impl<P: Ports> App<P> {
         let Some(admit) = access.admission().filter(|_| starts_job) else {
             // boxed: a store's create is a large future (a transaction of several statements)
             return match fork {
-                Some(origin) => {
-                    Box::pin(self.ports.store().fork_thread(new, origin, first))
-                        .await
-                        .map_err(Into::into)
-                }
+                Some(origin) => Box::pin(self.ports.store().fork_thread(new, origin, first))
+                    .await
+                    .map_err(Into::into),
                 None => Box::pin(self.ports.store().create_thread(new, first))
                     .await
                     .map_err(Into::into),
