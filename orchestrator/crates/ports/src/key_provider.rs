@@ -169,6 +169,19 @@ pub fn check_format(provider: KeyProvider, key: &str) -> Result<(), KeyFormatErr
     if key.chars().any(char::is_whitespace) {
         return refuse("it holds white space");
     }
+    // A key of another provider is not this provider's, and the **longest** matching prefix
+    // decides: `sk-ant-…` is Anthropic's even though OpenAI's `sk-` also matches it (ANR-644's
+    // first done-when, found by running the test rather than by reading the rule).
+    let longest = KeyProvider::ALL
+        .iter()
+        .flat_map(|p| p.shape().prefixes.iter().map(move |prefix| (*p, *prefix)))
+        .filter(|(_, prefix)| key.starts_with(*prefix))
+        .max_by_key(|(_, prefix)| prefix.len());
+    if let Some((owner, _)) = longest {
+        if owner != provider {
+            return refuse("it is shaped like a key of another provider");
+        }
+    }
     let Some(rest) = shape
         .prefixes
         .iter()
