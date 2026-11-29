@@ -111,7 +111,101 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: sh tools/ci/changes.sh
 
-  check:
+  # The lints and the text checks need a toolchain and nothing else; the tests need the three
+  # services. Two jobs side by side, so the wall-clock is the longer half instead of their sum
+  # (ANR-1706). `check` stays the one required status: a job of its own, red when either half is.
+  lint:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        working-directory: orchestrator
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The migrations guard diffs against the base branch.
+          fetch-depth: 0
+      - name: Free the runner's preinstalled toolchains
+        # GitHub's ubuntu-latest image carries SDKs this workspace never uses (dotnet, the Android
+        # SDK, ghc, CodeQL's databases). Reclaiming them is the difference between a full disk and a
+        # test build (ANR-1491); the two `df -h` lines are the evidence in the job's log.
+        working-directory: .
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Applied migrations stay append-only
+        if: github.event_name == 'pull_request'
+        # A migration that has run anywhere is history: editing, renaming or deleting it makes
+        # sqlx refuse to start against a database that applied the old bytes. Only additions pass.
+        # Two directories, two histories: the store's, and the sealed secret store's (ADR 0046).
+        working-directory: .
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          changed=$(git diff --name-status "origin/${BASE_REF}...HEAD" -- orchestrator/crates/store-postgres/migrations orchestrator/crates/secrets-pg/migrations | grep -v '^A' || true)
+          if [ -n "$changed" ]; then
+            echo "::error::Applied migrations must not be modified, renamed or deleted; add a new numbered migration instead."
+            echo "$changed"
+            exit 1
+          fi
+      - name: The projection's pinned frames change only with its version
+        # Rule 7 of docs/api/history.md: a client that stored frames trusts that the frames written for an
+        # event already in a log do not change while the version stays. A line of the digest table that was
+        # there and changed needs a higher version.
+        if: github.event_name == 'pull_request'
+        working-directory: .
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: sh tools/projection-digests-check.sh "origin/${BASE_REF}"
+      - name: sqlx stays out of the workspace
+        # ADR 0076, sys#382 E1: every Postgres crate is on tokio-postgres; a package named sqlx or sqlx-* in
+        # the lockfile, a dev-dependency's included, brings it back.
+        working-directory: .
+        run: sh tools/sqlx-out-check.sh
+      - name: the embedded build stays a library, not a server
+        # ADR 0076, sys#382 E3: `orch-embed` composes the app and the SQLite store and speaks no protocol, so its
+        # normal edges hold no axum, sqlx, hyper or tokio-postgres, and exactly one libsqlite3-sys. Counts the set
+        # (E5 measures it from here).
+        working-directory: .
+        run: sh tools/embedded-deps/check.sh
+      - name: Install the pinned toolchain
+        run: rustup toolchain install 1.98.1 --profile minimal -c rustfmt,clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "orchestrator -> target"
+      - name: Every crate's licence, advisory and source (cargo-deny)
+        # ANR-1602: `orchestrator/deny.toml` holds the four checks (advisories, bans, licences, sources). The action
+        # brings its own cargo-deny, so it does not wait on the toolchain above; a new advisory, a licence that is not in
+        # the allow list, a git dependency other than adam-rs or a yanked crate fails here.
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          manifest-path: orchestrator/Cargo.toml
+          command: check
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The binary without its surfaces (each is a Cargo feature): it must still build and its
+      # configuration must still be valid. A control plane needs an authenticator (ADR 0033: the
+      # default mode, `proxy_header`, is the feature `auth-header`), so the tests keep that one.
+      - run: cargo clippy -p orchestrator --no-default-features --features auth-header --bins --locked -- -D warnings
+      - run: cargo clippy -p orchestrator --no-default-features --features auth-jwt --bins --locked -- -D warnings
+      - run: cargo clippy -p orchestrator --no-default-features --bins --locked -- -D warnings
+      # The thread-tools surface without the relay (feature `tool-relay`): it must build and say, at
+      # startup, that listed servers give an agent no tools.
+      - run: cargo clippy -p orchestrator --no-default-features --features auth-header,surface-thread-tools --bins --locked -- -D warnings
+      - name: --check on the dev stack's configuration and the chart's
+        run: |
+          cargo build -p orchestrator --locked
+          ORCH_BIN="$PWD/target/debug/orchestrator" sh ../dev/check-config.sh
+          ORCH_BIN="$PWD/target/debug/orchestrator" sh ../deploy/chart/tests/config-check.sh
+      # In-process agents (ADR 0015) are a Cargo feature of the binary, off by default and so
+      # not covered by the workspace commands above: lint it, and run its own tests (the
+      # binary hosting an echo agent, and the roles splitting the work) against the database.
+      - run: cargo clippy -p orchestrator --features agent-local --all-targets --locked -- -D warnings
+      - run: cargo clippy -p orchestrator --features window-fake --bins --locked -- -D warnings
+
+  test:
     runs-on: ubuntu-latest
     services:
       # The newest server (ADR 0107, owner's decision 5: the store suites run on 18.7, the floor, in `store-floor`, and on 19.0
@@ -185,41 +279,6 @@ jobs:
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
-      - name: Applied migrations stay append-only
-        if: github.event_name == 'pull_request'
-        # A migration that has run anywhere is history: editing, renaming or deleting it makes
-        # sqlx refuse to start against a database that applied the old bytes. Only additions pass.
-        # Two directories, two histories: the store's, and the sealed secret store's (ADR 0046).
-        working-directory: .
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          changed=$(git diff --name-status "origin/${BASE_REF}...HEAD" -- orchestrator/crates/store-postgres/migrations orchestrator/crates/secrets-pg/migrations | grep -v '^A' || true)
-          if [ -n "$changed" ]; then
-            echo "::error::Applied migrations must not be modified, renamed or deleted; add a new numbered migration instead."
-            echo "$changed"
-            exit 1
-          fi
-      - name: The projection's pinned frames change only with its version
-        # Rule 7 of docs/api/history.md: a client that stored frames trusts that the frames written for an
-        # event already in a log do not change while the version stays. A line of the digest table that was
-        # there and changed needs a higher version.
-        if: github.event_name == 'pull_request'
-        working-directory: .
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: sh tools/projection-digests-check.sh "origin/${BASE_REF}"
-      - name: sqlx stays out of the workspace
-        # ADR 0076, sys#382 E1: every Postgres crate is on tokio-postgres; a package named sqlx or sqlx-* in
-        # the lockfile, a dev-dependency's included, brings it back.
-        working-directory: .
-        run: sh tools/sqlx-out-check.sh
-      - name: the embedded build stays a library, not a server
-        # ADR 0076, sys#382 E3: `orch-embed` composes the app and the SQLite store and speaks no protocol, so its
-        # normal edges hold no axum, sqlx, hyper or tokio-postgres, and exactly one libsqlite3-sys. Counts the set
-        # (E5 measures it from here).
-        working-directory: .
-        run: sh tools/embedded-deps/check.sh
       - name: Create the S3 test bucket on RustFS
         # SigV4 with curl's own signer, path style (`<endpoint>/<bucket>`); a bucket that exists answers 200 again.
         run: |
@@ -230,49 +289,34 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: "orchestrator -> target"
-      - name: Every crate's licence, advisory and source (cargo-deny)
-        # ANR-1602: `orchestrator/deny.toml` holds the four checks (advisories, bans, licences, sources). The action
-        # brings its own cargo-deny, so it does not wait on the toolchain above; a new advisory, a licence that is not in
-        # the allow list, a git dependency other than adam-rs or a yanked crate fails here.
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
-        with:
-          manifest-path: orchestrator/Cargo.toml
-          command: check
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # The binary without its surfaces (each is a Cargo feature): it must still build and its
-      # configuration must still be valid. A control plane needs an authenticator (ADR 0033: the
-      # default mode, `proxy_header`, is the feature `auth-header`), so the tests keep that one.
-      - run: cargo clippy -p orchestrator --no-default-features --features auth-header --bins --locked -- -D warnings
       - run: cargo test -p orchestrator --no-default-features --features auth-header --bins --locked
       # The other combinations of the authenticators must build: only tokens, and none (a worker).
-      - run: cargo clippy -p orchestrator --no-default-features --features auth-jwt --bins --locked -- -D warnings
-      - run: cargo clippy -p orchestrator --no-default-features --bins --locked -- -D warnings
-      # The thread-tools surface without the relay (feature `tool-relay`): it must build and say, at
-      # startup, that listed servers give an agent no tools.
-      - run: cargo clippy -p orchestrator --no-default-features --features auth-header,surface-thread-tools --bins --locked -- -D warnings
       - run: cargo test --workspace --locked
       # The configuration the deployments write is one the binary accepts (ANR-959): the dev stack's
       # file, and the chart's rendered one, through the binary's own `--check` (load, resolve the
       # references, print every error, open no connection). `config-check.sh` exits 77 without helm.
-      - name: --check on the dev stack's configuration and the chart's
-        run: |
-          cargo build -p orchestrator --locked
-          ORCH_BIN="$PWD/target/debug/orchestrator" sh ../dev/check-config.sh
-          ORCH_BIN="$PWD/target/debug/orchestrator" sh ../deploy/chart/tests/config-check.sh
-      # In-process agents (ADR 0015) are a Cargo feature of the binary, off by default and so
-      # not covered by the workspace commands above: lint it, and run its own tests (the
-      # binary hosting an echo agent, and the roles splitting the work) against the database.
-      - run: cargo clippy -p orchestrator --features agent-local --all-targets --locked -- -D warnings
       - run: cargo test -p orchestrator --features agent-local --locked
       # The window tools on the fake adapter (ADR 0092, slice 3) are a Cargo feature of the binary too, off by default and
       # not in the image that ships: lint it, so that it cannot rot until dev/windows-e2e.sh builds it.
-      - run: cargo clippy -p orchestrator --features window-fake --bins --locked -- -D warnings
       - name: The disk the test build left
         # Printed even when a step failed: the number that says whether the budget holds.
         if: always()
         working-directory: .
         run: df -h /
+
+
+  # The one required status: red when either half is, and it names which.
+  check:
+    needs: [lint, test]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Lint and test
+        run: |
+          echo "lint: ${{ needs.lint.result }}"
+          echo "test: ${{ needs.test.result }}"
+          test "${{ needs.lint.result }}" = "success"
+          test "${{ needs.test.result }}" = "success"
 
   # The store suites on PostgreSQL 18, the floor (ADR 0107 decision 4, the owner's decision 5), beside `check`'s 19.0: the crates of
   # the two PostgreSQL stores and their migrator and connection (the floor test and the fresh-database tests among them) and the
@@ -662,6 +706,10 @@ jobs:
   # skipped never reports the success protection waits for — so gating jobs behind `changes` would break protection the
   # day it is turned on. This job always runs, needs every job above, and fails only when one of them failed or was
   # cancelled: a job the changes decision skipped is not a failure.
+  #
+  # When branch protection is turned on (it is off today: `GET /branches/main/protection` is 404), name THIS job, not
+  # `check`. `check` is the verdict on the lints and the tests, which ANR-1706 made the one required status; `gate` is
+  # the verdict on the whole workflow, so it covers `check` and the gated jobs (and the push) as well.
   gate:
     name: gate
     if: always()
