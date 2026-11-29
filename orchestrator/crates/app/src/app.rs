@@ -23,7 +23,8 @@ use orch_ports::{
     AgentRegistry, AgentTransport, Arrangement, ArtifactError, ArtifactKey, ArtifactMeta,
     ArtifactStore, BindingUpdate, ByteStream, Clock, Commit, CommitOutcome, ForkOrigin, IdGen,
     InboxFinal, InboxId, InboxLease, InboxPayload, Lease, NewEvent, NewInbox, NewOutbox,
-    NewThreadRecord, NewTimer, OutboxFinal, OutboxPayload, OutboxStats, Ports, RedirectUri,
+    NewThreadRecord, NewTimer, OutboxFinal, OutboxKind, OutboxPayload, OutboxStats, Ports,
+    RedirectUri,
     RegistryEntry, SharingChange, SourceStatus, StoreError, TIMER_SOURCE, ThreadListing,
     ThreadStore, Topic, Wakeup,
 };
@@ -1393,7 +1394,7 @@ impl<P: Ports> App<P> {
             child_of: None,
             now,
         };
-        match self.ports.store().create_thread(new, commit).await {
+        match self.create_admitted(&access, new, None, commit).await {
             Ok((thread, events)) => {
                 self.notify(Topic::Thread(id)).await;
                 self.notify(Topic::Outbox).await;
@@ -1406,7 +1407,85 @@ impl<P: Ports> App<P> {
                 match self.ports.store().get_thread(None, id).await {
                     Ok(Some(existing)) if &existing.owner == user => Ok(Creation::Exists),
                     Ok(Some(_)) => Err(AppError::NotFound),
-                    Ok(None) | Err(_) => Err(e.into()),
+                    Ok(None) | Err(_) => Err(e),
+                }
+            }
+        }
+    }
+
+    /// Writes the new thread `new` with its first commit `first`, admitted in the **same
+    /// transaction** when the person's role caps their running jobs and that commit starts one
+    /// (ADR 0081, decision 3; ANR-1650): the person's unfinished jobs are counted and the thread is
+    /// written only when there is room, so two first messages at once for a person with one place
+    /// left make one thread and refuse the other. `fork` says where the thread is cut from, when it
+    /// is a fork ([`fork_thread`](Self::fork_thread)).
+    ///
+    /// A thread that finds no room writes nothing. It waits for a slot as a message does, and past
+    /// the role's `admission_wait` answers [`AppError::LimitReached`] (`runs_at_once`): the job
+    /// never fails, and nothing is left behind (decision 4). A person whose role sets no
+    /// `runsAtOnce`, and a commit that starts no job (a fork with no message), are written as
+    /// before.
+    async fn create_admitted(
+        &self,
+        access: &Access<'_>,
+        new: NewThreadRecord,
+        fork: Option<ForkOrigin>,
+        first: Commit,
+    ) -> Result<(ThreadRecord, Vec<Event>), AppError> {
+        // A new thread's first delegation **is** the job: the thread starts in it, so there is no
+        // `job_started` event and no `new_job` on the row (unlike a commit that starts the next job
+        // of a thread that exists). A create that carries no delegation (a fork with no message)
+        // starts nothing and is written as before.
+        let starts_job = first
+            .outbox
+            .iter()
+            .any(|row| row.payload.kind() == OutboxKind::Delegate);
+        let Some(admit) = access.admission().filter(|_| starts_job) else {
+            // boxed: a store's create is a large future (a transaction of several statements)
+            return match fork {
+                Some(origin) => {
+                    Box::pin(self.ports.store().fork_thread(new, origin, first))
+                        .await
+                        .map_err(Into::into)
+                }
+                None => Box::pin(self.ports.store().create_thread(new, first))
+                    .await
+                    .map_err(Into::into),
+            };
+        };
+        // When the first admission said there was no room: the `admission_wait` counts from here.
+        let mut waiting_since: Option<Instant> = None;
+        loop {
+            // `new` and `first` are consumed by each attempt and nothing is written while the
+            // answer is `NoRoom`, so the next attempt writes the same thread as the one before.
+            let stored = Box::pin(self.ports.store().admit_create_thread(
+                admit.runs_at_once,
+                new.clone(),
+                fork,
+                first.clone(),
+            ))
+            .await?;
+            match stored {
+                Admission::Admitted(CommitOutcome::Applied { thread, events }) => {
+                    return Ok((thread, events));
+                }
+                Admission::Admitted(outcome) => {
+                    return Err(AppError::internal(format!(
+                        "a creation answered {outcome:?}"
+                    )));
+                }
+                Admission::NoRoom { running } => {
+                    let since = *waiting_since.get_or_insert_with(Instant::now);
+                    let waited = since.elapsed();
+                    if waited >= admit.wait {
+                        return Err(AppError::LimitReached {
+                            limit: "runs_at_once",
+                            in_use: running,
+                            max: admit.runs_at_once,
+                            retry_after: admit.wait,
+                        });
+                    }
+                    tokio::time::sleep(ADMISSION_POLL.min(admit.wait - waited)).await;
                 }
             }
         }
@@ -2056,7 +2135,10 @@ impl<P: Ports> App<P> {
         // future work (adam-rs #157 names the purge, open question 46).
         self.copy_files_to_fork(parent_id, id, copied(&events, cut))
             .await?;
-        match self.ports.store().fork_thread(new, origin, commit).await {
+        match self
+            .create_admitted(&access, new, Some(origin), commit)
+            .await
+        {
             Ok((thread, _)) => {
                 self.notify(Topic::Thread(id)).await;
                 if has_message {
@@ -2085,7 +2167,7 @@ impl<P: Ports> App<P> {
                     Ok(Some(_)) => Err(AppError::Refused(
                         "a thread with this id exists and is not this fork".to_owned(),
                     )),
-                    Ok(None) | Err(_) => Err(e.into()),
+                    Ok(None) | Err(_) => Err(e),
                 }
             }
         }
