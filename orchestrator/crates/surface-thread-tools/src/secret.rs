@@ -341,7 +341,11 @@ mod tests {
             json!({"name": "n", "provider": "openai", "value": 7}),
             json!({"name": "n", "provider": "openai", "value": "v", "extra": 1}),
         ] {
-            let refusal = parse(bad.as_object().unwrap().clone()).expect_err(&bad.to_string());
+            // `CollectArgs` is deliberately not `Debug` (it holds the key), so not `expect_err`
+            let refusal = match parse(bad.as_object().unwrap().clone()) {
+                Ok(_) => panic!("{bad} was read as arguments"),
+                Err(refusal) => refusal,
+            };
             assert_eq!(refusal.is_error, Some(true));
             let ContentBlock::Text(text) = &refusal.content[0] else {
                 panic!("{:?}", refusal.content)
