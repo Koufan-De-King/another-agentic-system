@@ -163,6 +163,10 @@ pub struct Config {
     /// shared (`mode: disabled`).
     #[serde(default)]
     pub sharing: Sharing,
+    /// Deleting an account (ADR 0098): how long the kept counts stay, the note the dialog shows, and
+    /// the variable that holds the pseudonym's key.
+    #[serde(default)]
+    pub account: Account,
     /// The MCP server surface (ADR 0019).
     #[serde(default)]
     pub mcp: Mcp,
@@ -2187,6 +2191,51 @@ pub struct Sharing {
     /// the ADR's starting numbers, not yet measured under load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<SharingRateLimit>,
+}
+
+/// Deleting an account (ADR 0098): the section of the same name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Account {
+    /// The erase itself.
+    #[serde(default)]
+    pub erase: AccountErase,
+}
+
+/// How the erase behaves (`account.erase`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccountErase {
+    /// How long the kept counts of the usage ledger stay after an account is erased, in days
+    /// (default 90, at least 1). No content is kept, only counts under a pseudonym.
+    #[serde(default = "default_keep_days")]
+    #[schemars(range(min = 1))]
+    pub keep_days: u32,
+    /// What the confirmation dialog says cannot be erased and why (default empty): backups until
+    /// they expire, the agent's own store, the identity provider's account. The deployment's words,
+    /// never a promise the orchestrator cannot keep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_note: Option<String>,
+    /// The **name** of the environment variable that holds the secret the kept counts are
+    /// pseudonymised under, never the secret itself (like an agent's `tokenEnv`). A deployment
+    /// that grants `account.delete` to a role without it is refused at startup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pseudonym_key_env: Option<String>,
+}
+
+impl Default for AccountErase {
+    fn default() -> Self {
+        Self {
+            keep_days: default_keep_days(),
+            identity_note: None,
+            pseudonym_key_env: None,
+        }
+    }
+}
+
+/// The default `account.erase.keepDays`: ADR 0094's 90, taken by ADR 0098.
+const fn default_keep_days() -> u32 {
+    90
 }
 
 /// What a public reader sees beyond the default (`sharing.public`).

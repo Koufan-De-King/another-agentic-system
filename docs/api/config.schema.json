@@ -1,5 +1,41 @@
 {
   "$defs": {
+    "Account": {
+      "additionalProperties": false,
+      "description": "Deleting an account (ADR 0098): the section of the same name.",
+      "properties": {
+        "erase": {
+          "$ref": "#/$defs/AccountErase",
+          "default": {
+            "keepDays": 90
+          },
+          "description": "The erase itself."
+        }
+      },
+      "type": "object"
+    },
+    "AccountErase": {
+      "additionalProperties": false,
+      "description": "How the erase behaves (`account.erase`).",
+      "properties": {
+        "identityNote": {
+          "description": "What the confirmation dialog says cannot be erased and why (default empty): backups until they expire, the agent's own store, the identity provider's account. The deployment's words, never a promise the orchestrator cannot keep.",
+          "type": "string"
+        },
+        "keepDays": {
+          "default": 90,
+          "description": "How long the kept counts of the usage ledger stay after an account is erased, in days (default 90, at least 1). No content is kept, only counts under a pseudonym.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pseudonymKeyEnv": {
+          "description": "The **name** of the environment variable that holds the secret the kept counts are pseudonymised under, never the secret itself (like an agent's `tokenEnv`). A deployment that grants `account.delete` to a role without it is refused at startup.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "Agents": {
       "additionalProperties": false,
       "description": "The agents of this deployment.",
@@ -406,7 +442,8 @@
         "thread.delete",
         "admin",
         "tools.user.add",
-        "prompts.share"
+        "prompts.share",
+        "account.delete"
       ],
       "type": "string"
     },
@@ -2294,6 +2331,15 @@
   "additionalProperties": false,
   "description": "The configuration of the orchestrator (`version: 1`).",
   "properties": {
+    "account": {
+      "$ref": "#/$defs/Account",
+      "default": {
+        "erase": {
+          "keepDays": 90
+        }
+      },
+      "description": "Deleting an account (ADR 0098): how long the kept counts stay, the note the dialog shows, and the variable that holds the pseudonym's key."
+    },
     "agents": {
       "$ref": "#/$defs/Agents",
       "default": {},

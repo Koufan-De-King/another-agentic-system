@@ -1334,6 +1334,20 @@ fn load_file(
         }
     }
 
+    // Erasing an account keeps counts under a keyed pseudonym (ADR 0098): a deployment that grants
+    // the permission without the variable that holds the key is refused, before it serves anything.
+    if valid.config.auth.roles.as_ref().is_some_and(|roles| {
+        roles.values().any(|role| {
+            role.permissions
+                .contains(&orch_config::AuthPermission::AccountDelete)
+        })
+    }) && valid.config.account.erase.pseudonym_key_env.is_none()
+    {
+        return Err(document(
+            "account.erase.pseudonymKeyEnv: required when a role holds account.delete: name the              variable that holds the key the kept usage counts are pseudonymised under",
+        ));
+    }
+
     #[cfg(not(feature = "provisioner-platform"))]
     if valid.config.provisioner.is_some() {
         return Err(document(
