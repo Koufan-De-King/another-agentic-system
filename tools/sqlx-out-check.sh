@@ -25,3 +25,6 @@ if [ -n "$found" ]; then
   exit 1
 fi
 echo "sqlx out: $LOCK holds no sqlx package."
+
+# proof of ANR-1682: this file is in orchestrator.yml paths but is not Rust source, so
+# store-floor, embed, pooler and image must be skipped while lint and test run.
