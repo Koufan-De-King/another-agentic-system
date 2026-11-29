@@ -584,6 +584,20 @@ fn leased<'a>(inner: &'a mut Inner, lease: &Lease) -> Option<&'a mut OutboxItem>
     inner.outbox.iter_mut().find(|r| holds(r, lease))
 }
 
+/// The person's unfinished jobs: their `delegate` outbox rows that are `pending` or `inflight`
+/// (ADR 0081, decisions 1 to 4). The count both admission methods make, under the lock they hold.
+fn running_jobs(inner: &Inner, owner: &UserId) -> u32 {
+    let open = inner.outbox.iter().filter(|row| {
+        row.kind == OutboxKind::Delegate
+            && matches!(row.status, OutboxStatus::Pending | OutboxStatus::Inflight)
+            && inner
+                .threads
+                .get(&row.thread_id)
+                .is_some_and(|e| &e.record.owner == owner)
+    });
+    u32::try_from(open.count()).unwrap_or(u32::MAX)
+}
+
 /// Inserts the thread `new` and writes its first commit; for a fork, after the parent's events up
 /// to the cut have been copied in.
 fn insert_thread(
@@ -1508,24 +1522,39 @@ impl ThreadStore for MemoryStore {
         commit: Commit,
     ) -> Result<Admission, StoreError> {
         let _admission = self.admission.lock().await;
-        let running = {
-            let inner = self.lock();
-            let open = inner.outbox.iter().filter(|row| {
-                row.kind == OutboxKind::Delegate
-                    && matches!(row.status, OutboxStatus::Pending | OutboxStatus::Inflight)
-                    && inner
-                        .threads
-                        .get(&row.thread_id)
-                        .is_some_and(|e| &e.record.owner == owner)
-            });
-            u32::try_from(open.count()).unwrap_or(u32::MAX)
-        };
+        let running = running_jobs(&self.lock(), owner);
         if running >= limit {
             return Ok(Admission::NoRoom { running });
         }
         self.commit(thread, expected_version, commit)
             .await
             .map(Admission::Admitted)
+    }
+
+    async fn admit_create_thread(
+        &self,
+        limit: u32,
+        new: NewThreadRecord,
+        fork: Option<ForkOrigin>,
+        first: Commit,
+    ) -> Result<Admission, StoreError> {
+        // The admission lock, as for `admit_commit`: the count and the insert are one step, so two
+        // first messages at once for a person with one place left cannot both pass. The insert is
+        // under the same held lock and writes nothing while the answer is `NoRoom`.
+        let _admission = self.admission.lock().await;
+        let mut inner = self.lock();
+        let running = running_jobs(&inner, &new.owner);
+        if running >= limit {
+            return Ok(Admission::NoRoom { running });
+        }
+        if let Some(fault) = inner.create_faults.pop_front() {
+            return Err(fault);
+        }
+        let (thread, events) = insert_thread(&mut inner, new, fork, first, false)?;
+        Ok(Admission::Admitted(CommitOutcome::Applied {
+            thread,
+            events,
+        }))
     }
 
     async fn ui_catalog_event(

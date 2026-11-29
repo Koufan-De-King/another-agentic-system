@@ -308,7 +308,20 @@ impl PgStore {
         child: bool,
     ) -> Result<ChildThread, StoreError> {
         // `READ COMMITTED`: the port lets the first commit arm watches, under their keys' locks
-        let mut tx = self.begin_commit().await?;
+        let tx = self.begin_commit().await?;
+        self.insert_thread_in(tx, new, fork, first, child).await
+    }
+
+    /// [`insert_thread`](Self::insert_thread) in a transaction the caller began and that this ends:
+    /// the one it begins itself, or the one an admission counted the person's jobs in.
+    async fn insert_thread_in(
+        &self,
+        mut tx: Tx,
+        new: NewThreadRecord,
+        fork: Option<ForkOrigin>,
+        first: Commit,
+        child: bool,
+    ) -> Result<ChildThread, StoreError> {
         let cut = fork.map_or(0, |o| o.cut);
         if child && let Some(of) = &new.child_of {
             // KEY SHARE: the parent cannot be deleted under us, and its own commits go on.
@@ -2202,6 +2215,62 @@ impl ThreadStore for PgStore {
             "admitted" => commit_in(tx, thread, expected_version, commit)
                 .await
                 .map(Admission::Admitted),
+            "no_room" => {
+                let running: i32 = admission.try_get("running").map_err(store_err)?;
+                rollback(tx).await;
+                Ok(Admission::NoRoom {
+                    running: u32::try_from(running).unwrap_or(u32::MAX),
+                })
+            }
+            _ => {
+                rollback(tx).await;
+                Err(StoreError::corrupt(
+                    "orch_admit answered an unknown outcome",
+                ))
+            }
+        }
+    }
+
+    async fn admit_create_thread(
+        &self,
+        limit: u32,
+        new: NewThreadRecord,
+        fork: Option<ForkOrigin>,
+        first: Commit,
+    ) -> Result<Admission, StoreError> {
+        // One transaction, on one connection, as `admit_commit`: `orch_admit` takes the person's
+        // transaction-scoped lock and then counts, and the lock lasts until this transaction ends,
+        // so the count and the insert below are one step per person. Two first messages at once for
+        // a person with one place left make one thread; the other is told there is no room and its
+        // transaction is rolled back, so no thread, event or outbox row of it is written.
+        //
+        // The lock is taken before any row lock, always: `insert_thread_in` locks the thread it is
+        // nested under, the parent of a fork and the rail's keys, never the other way round.
+        if new.child_of.is_some() {
+            // only `open_child_thread` makes a child, and a child is not admitted
+            return Err(StoreError::Refused("child_of"));
+        }
+        let mut tx = self.begin_commit().await?;
+        let limit = i32::try_from(limit).unwrap_or(i32::MAX);
+        let admission = query("SELECT * FROM orch_admit($1, $2)")
+            .bind(new.owner.as_str())
+            .bind(limit)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(store_err)?;
+        let outcome: String = admission.try_get("outcome").map_err(store_err)?;
+        match outcome.as_str() {
+            "admitted" => match self.insert_thread_in(tx, new, fork, first, false).await? {
+                ChildThread::Created { thread, events } => {
+                    Ok(Admission::Admitted(CommitOutcome::Applied {
+                        thread,
+                        events,
+                    }))
+                }
+                ChildThread::Existing(_) => {
+                    Err(StoreError::corrupt("a thread that is no child exists"))
+                }
+            },
             "no_room" => {
                 let running: i32 = admission.try_get("running").map_err(store_err)?;
                 rollback(tx).await;

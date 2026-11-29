@@ -756,7 +756,8 @@ pub enum CommitOutcome {
     Fenced,
 }
 
-/// The answer of [`ThreadStore::admit_commit`] (ADR 0081, decisions 1 to 4).
+/// The answer of [`ThreadStore::admit_commit`] and [`ThreadStore::admit_create_thread`] (ADR 0081,
+/// decisions 1 to 4).
 // Same size trade-off as `CommitOutcome`.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1306,6 +1307,44 @@ pub trait ThreadStore:
             self.commit(thread, expected_version, commit)
                 .await
                 .map(Admission::Admitted)
+        }
+    }
+
+    /// [`create_thread`](Self::create_thread) — or [`fork_thread`](Self::fork_thread) when `fork`
+    /// names where the new thread is cut from — made only while the person has fewer than `limit`
+    /// unfinished jobs (ADR 0081, decision 3; ANR-1650). The count and the insert are **one step
+    /// per person**, in one transaction: two first messages at once for a person with one place
+    /// left make one thread and refuse the other ([`Admission::NoRoom`], and **nothing is
+    /// written**: no thread, no event, no outbox row). A count taken before a create, in a
+    /// transaction of its own, would let both through.
+    ///
+    /// The person is `new.owner`, so what is counted and what is written can never be two people.
+    /// The unfinished jobs are the ones [`admit_commit`](Self::admit_commit) counts: the person's
+    /// `delegate` outbox rows that are `pending` or `inflight`. The thread is written exactly as
+    /// `create_thread` or `fork_thread` writes it (an [`Admission::Admitted`] answer carries the
+    /// thread and the events of its first commit, [`CommitOutcome::Applied`]). Postgres calls
+    /// `orch_admit` and inserts in the same transaction, under the person's lock; SQLite counts
+    /// inside its single writer's transaction; memory under its admission lock.
+    ///
+    /// **Provided**: the default creates with no limit, so an implementer that has not written the
+    /// guard keeps compiling and enforces nothing. Every store of this repository overrides it.
+    fn admit_create_thread(
+        &self,
+        limit: u32,
+        new: NewThreadRecord,
+        fork: Option<ForkOrigin>,
+        first: Commit,
+    ) -> impl Future<Output = Result<Admission, StoreError>> + Send {
+        let _ = limit;
+        async move {
+            let (thread, events) = match fork {
+                Some(origin) => self.fork_thread(new, origin, first).await?,
+                None => self.create_thread(new, first).await?,
+            };
+            Ok(Admission::Admitted(CommitOutcome::Applied {
+                thread,
+                events,
+            }))
         }
     }
 

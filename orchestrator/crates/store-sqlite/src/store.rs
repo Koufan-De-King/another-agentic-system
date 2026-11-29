@@ -808,11 +808,22 @@ fn insert_thread(
     first: Commit,
     child: bool,
 ) -> Result<ChildThread, StoreError> {
-    write(conn, |tx| {
-        let cut = fork.map_or(0, |o| o.cut);
-        let owner = new.owner.as_str().to_owned();
-        let thread = new.id.0.to_string();
-        if child && let Some(of) = &new.child_of {
+    write(conn, |tx| insert_thread_in(tx, new, fork, first, child))
+}
+
+/// [`insert_thread`] in a transaction the caller holds: the one `write` began, or the one an
+/// admission counted in.
+fn insert_thread_in(
+    tx: &Transaction<'_>,
+    new: NewThreadRecord,
+    fork: Option<ForkOrigin>,
+    first: Commit,
+    child: bool,
+) -> Result<ChildThread, StoreError> {
+    let cut = fork.map_or(0, |o| o.cut);
+    let owner = new.owner.as_str().to_owned();
+    let thread = new.id.0.to_string();
+    if child && let Some(of) = &new.child_of {
             let parent = row_opt(
                 tx,
                 "SELECT child_of IS NOT NULL AS is_child FROM threads WHERE id = ?1 AND owner = ?2",
@@ -1005,7 +1016,6 @@ fn insert_thread(
             thread: record,
             events,
         })
-    })
 }
 
 /// Inserts `events` as `first_seq..`, returning them as stored.
@@ -1897,6 +1907,49 @@ impl ThreadStore for SqliteStore {
                     return Ok(Admission::NoRoom { running });
                 }
                 commit_in(tx, thread, expected_version, commit).map(Admission::Admitted)
+            })
+        })
+        .await
+    }
+
+    async fn admit_create_thread(
+        &self,
+        limit: u32,
+        new: NewThreadRecord,
+        fork: Option<ForkOrigin>,
+        first: Commit,
+    ) -> Result<Admission, StoreError> {
+        // One statement's worth of work, and no lock of our own: `write` opens the single writer's
+        // immediate transaction, which holds SQLite's write lock until it commits, so the count
+        // below and the insert after it are one step and no other writer can get between them. Two
+        // first messages at once for a person with one place left cannot both pass, and the one
+        // that finds no room writes nothing (the transaction is dropped without a commit).
+        self.call(move |conn| {
+            write(conn, |tx| {
+                let owner = new.owner.as_str().to_owned();
+                let running: i64 = tx
+                    .query_row(
+                        "SELECT count(*) FROM outbox WHERE owner = ?1 AND kind = 'delegate' \
+                         AND status IN ('pending', 'inflight')",
+                        [&owner],
+                        |row| row.get(0),
+                    )
+                    .map_err(store_err)?;
+                let running = u32::try_from(running).unwrap_or(u32::MAX);
+                if running >= limit {
+                    return Ok(Admission::NoRoom { running });
+                }
+                match insert_thread_in(tx, new, fork, first, false)? {
+                    ChildThread::Created { thread, events } => {
+                        Ok(Admission::Admitted(CommitOutcome::Applied {
+                            thread,
+                            events,
+                        }))
+                    }
+                    ChildThread::Existing(_) => Err(StoreError::corrupt(
+                        "a thread that is no child exists",
+                    )),
+                }
             })
         })
         .await
