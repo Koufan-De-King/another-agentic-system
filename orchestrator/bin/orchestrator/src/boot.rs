@@ -797,6 +797,8 @@ fn control_plane_router(cfg: &Config, app: &Arc<App<Stack>>) -> Result<Router, C
         // asks the list and keeps the claims `server.publicOrigin` gives them an `aud` for
         signing_clients: cfg.auth.signing_clients.clone(),
         public_origin: cfg.public_origin.as_deref().map(Arc::from),
+        // how long the counts kept by an erase stay (ADR 0098)
+        account_keep_days: cfg.account_keep_days,
         ..ApiConfig::default()
     };
     // Public sharing needs the rate limit of the public routes (ADR 0040, section 10): the order

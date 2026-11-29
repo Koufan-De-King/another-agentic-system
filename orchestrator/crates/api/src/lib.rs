@@ -130,6 +130,9 @@ pub struct ApiConfig {
     /// resource API whose client states a lower version (header `X-Client-Version`), an unreadable
     /// one or none gets the problem of [`client_version`]. `None` (the default): no client is refused.
     pub min_client_version: Option<client_version::ClientVersion>,
+    /// How long the counts of the usage ledger stay after an account is erased (ADR 0098):
+    /// `account.erase.keepDays`, 90 by default. No content is kept, only counts.
+    pub account_keep_days: u32,
     /// `auth.signingClients` (ADR 0087, decision 1): the clients whose prompts must carry
     /// `vymalo.promptSignature` on the resource API's routes that write a person's words,
     /// `startChildSession` and `forkThread`. Empty (the default) asks nobody. A composer that mounts the AG-UI
@@ -162,6 +165,7 @@ impl Default for ApiConfig {
             min_client_version: None,
             signing_clients: Vec::new(),
             public_origin: None,
+            account_keep_days: 90,
         }
     }
 }
@@ -202,6 +206,8 @@ pub(crate) struct ApiState<P: Ports> {
     pub(crate) signing_clients: Arc<[String]>,
     /// [`ApiConfig::public_origin`]: the `aud` of the claims a route keeps beside an envelope.
     pub(crate) public_origin: Option<Arc<str>>,
+    /// [`ApiConfig::account_keep_days`]: how long the counts kept by an erase stay.
+    pub(crate) account_keep_days: u32,
 }
 
 impl<P: Ports> Clone for ApiState<P> {
@@ -213,6 +219,7 @@ impl<P: Ports> Clone for ApiState<P> {
             search_slots: Arc::clone(&self.search_slots),
             signing_clients: Arc::clone(&self.signing_clients),
             public_origin: self.public_origin.clone(),
+            account_keep_days: self.account_keep_days,
         }
     }
 }
@@ -324,6 +331,7 @@ pub fn health_router<P: Ports>(app: Arc<App<P>>) -> Router {
         // no resource route is served here
         signing_clients: Arc::from([]),
         public_origin: None,
+        account_keep_days: 90,
     }))
 }
 
@@ -350,6 +358,7 @@ pub fn router_with_surfaces<P: Ports>(
         search_slots: Arc::new(tokio::sync::Semaphore::new(search::MAX_CONCURRENT_SEARCHES)),
         signing_clients: Arc::from(cfg.signing_clients.clone()),
         public_origin: cfg.public_origin.clone(),
+        account_keep_days: cfg.account_keep_days,
     };
     let state_for_me = state.clone();
     let state_for_public = state.clone();

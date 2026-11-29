@@ -1144,6 +1144,10 @@ pub struct Args {
     #[arg(skip)]
     pub log_filter: Option<String>,
 
+    /// `account.erase.keepDays`: how long the counts kept by an erase stay (ADR 0098). Not a flag.
+    #[arg(skip)]
+    pub account_keep_days: Option<String>,
+
     /// The host name, the prefix of the default instance id.
     #[arg(long, env = "HOSTNAME", value_name = "NAME", hide = true)]
     pub hostname: Option<String>,
@@ -1539,6 +1543,8 @@ pub struct Config {
     pub log_format: LogFormat,
     /// The `tracing` filter the process runs with, when the file says one (`log.filter`).
     pub log_filter: Option<String>,
+    /// How long the counts kept by an account erase stay (`account.erase.keepDays`, ADR 0098).
+    pub account_keep_days: u32,
     /// `artifacts` of the configuration file: the store the files agents hand over are kept in,
     /// and the largest file kept (ADR 0032). `None` without the section (and always without a
     /// file: the section has no variable): no store, and a file is refused. Its `Debug` never
@@ -1733,6 +1739,15 @@ impl Config {
         let get_env = |name: &str| clean(env(name));
         let log_format = LogFormat::parse(args.log_format.as_deref());
         let log_filter = clean(args.log_filter);
+        let account_keep_days = clean(args.account_keep_days)
+            .map(|days| {
+                days.parse::<u32>().map_err(|_| ConfigError::Invalid {
+                    var: "account.erase.keepDays",
+                    reason: "is not a whole number of days".to_owned(),
+                })
+            })
+            .transpose()?
+            .unwrap_or(90);
 
         let database_url = clean(args.database_url).ok_or(ConfigError::Missing("DATABASE_URL"))?;
         let database_direct_url = clean(args.database_direct_url);
@@ -2161,6 +2176,7 @@ impl Config {
             shutdown_grace: Duration::from_secs(shutdown_grace_secs),
             log_format,
             log_filter,
+            account_keep_days,
             artifacts: resolved.artifacts,
             user_tools: resolved.user_tools,
             provisioner: resolved.provisioner,
