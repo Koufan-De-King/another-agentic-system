@@ -12,6 +12,17 @@ name: Deploy
 # The bump itself is the last job of orchestrator.yml and web.yml: it sets `<component>.image.tag` in
 # deploy/chart/values.yaml to `sha-<first 7 of the commit>` after that workflow pushed the image (the pattern of
 # vymalo/another-adam-rs coder.yml). Argo CD, in home-os, tracks this repository's HEAD and rolls the new tag out.
+#
+# Which jobs run is decided by one cheap first job, `changes` (card ANR-1682; the rules are tools/ci/changes.sh, tested by
+# tools/ci/changes-test.sh). `scripts` and `files-host` are gated on `deploy` (deploy/**), `keycloak-import` on `keycloak`
+# (deploy/keycloak/**). `chart` is NOT gated, and that is deliberate: it reads four inputs that are not the chart —
+# orchestrator/crates/api/src/metrics.rs (the alert rules name its metrics), dev/Caddyfile, dev/agents/chat/** and
+# dev/agents/browser/** (compared line for line against deploy/chart/files/) — together with deploy/**, which is every path
+# this workflow triggers on. A gate on `deploy` would skip it on a change to any of those four. `bump-dry-run` is ungated
+# because it is two script calls: waiting for `changes` would cost more than it saves.
+#
+# What the gating saves is runner-minutes, i.e. cost: the jobs already run in parallel, so skipping `scripts` and
+# `keycloak-import` (about 2 min each, the second one pulling a Keycloak image) on a chart-only change shortens no run.
 
 on:
   pull_request:
@@ -50,6 +61,30 @@ permissions:
   contents: read
 
 jobs:
+  # The cheap first job, under a minute: which areas changed (tools/ci/changes.sh). It fails OPEN — an unreadable range or
+  # a change to the rules themselves turns every area on — because a job that should have run and did not is the only real
+  # risk of this design. `gate` is what makes a skipped job safe to require.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.decide.outputs.deploy }}
+      keycloak: ${{ steps.decide.outputs.keycloak }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The merge base of the two commits is what the diff starts from.
+          fetch-depth: 0
+      - name: Which areas changed
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: sh tools/ci/changes.sh
+
+  # Not gated: it reads deploy/** AND the four non-chart inputs the workflow's paths list (metrics.rs, dev/Caddyfile,
+  # dev/agents/chat/**, dev/agents/browser/**), so any gate that let it be skipped would skip it on a change that breaks
+  # it. See the header.
   chart:
     name: helm lint, template and render checks
     runs-on: ubuntu-latest
@@ -524,8 +559,13 @@ jobs:
   # reaches the upstream, a subresource, an unsigned query, a path with a % or outside the key prefix and a method that is not served are refused, a
   # PUT over the limit is cut, a GET with a body is cut, the security headers are on every answer Caddy gives (the 413 and the 502 too), CORS answers a
   # listed origin only, and the logs hold no signature. No RustFS (deploy/chart/tests/files-host-proof.sh runs the same Caddyfile on the real one, by hand).
+  # Gated on `deploy` (deploy/**): it renders the chart three ways and runs the Caddyfiles it takes from the renders
+  # (deploy/chart/tests/files-host-ci.sh, files-host-stub.py, deploy/chart/templates, deploy/chart/values.yaml). It does
+  # not read dev/Caddyfile — that one is `chart`'s render-check — so a change to the dev edge alone skips it.
   files-host:
     name: the files host's Caddyfile, run in the pinned Caddy image
+    needs: changes
+    if: needs.changes.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -535,8 +575,14 @@ jobs:
       - name: The Caddyfiles validate, and the proxy does what the matrix says
         run: sh deploy/chart/tests/files-host-ci.sh
 
+  # Gated on `deploy` (deploy/**): shellcheck of deploy/chart/*.sh, deploy/chart/tests/*.sh and deploy/keycloak/tests/*.sh,
+  # bump-tag-test.sh (fixtures only), release-pin-test.sh (renders the chart, so the chart is an input too) and the Keycloak
+  # exports. Every one of them is under deploy/, so a change to dev/Caddyfile, metrics.rs, dev/agents/** or the
+  # configuration schema does not need it.
   scripts:
     name: shell scripts, bump and Keycloak exports
+    needs: changes
+    if: needs.changes.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -557,8 +603,12 @@ jobs:
             fi
           done
 
+  # Gated on `keycloak` (deploy/keycloak/**): it starts Keycloak 26.6.1 and imports every export of that directory
+  # (deploy/keycloak/tests/import-check.sh). A chart-only change does not need the Keycloak image pulled.
   keycloak-import:
     name: the Keycloak exports import into Keycloak 26.6.1
+    needs: changes
+    if: needs.changes.outputs.keycloak == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -596,3 +646,22 @@ jobs:
             git diff --unified=1 -- deploy/chart/values.yaml
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # What a required check should name once this repository has branch protection (it has none today, so this is
+  # future-proofing and not a repair). GitHub reports a job an `if:` skipped as `skipped`, and a required check that is
+  # skipped never reports the success protection waits for. This job always runs, needs every job above, and fails only
+  # when one of them failed or was cancelled.
+  gate:
+    name: gate
+    if: always()
+    needs: [changes, chart, files-host, scripts, keycloak-import, bump-dry-run]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail when a needed job failed
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          echo "::error::a job this gate needs failed or was cancelled"
+          exit 1
+      - name: Say what ran
+        if: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+        run: echo "every job that ran succeeded; a job the changes decision skipped is not a failure"

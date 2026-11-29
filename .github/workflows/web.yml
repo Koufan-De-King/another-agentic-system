@@ -4,6 +4,20 @@ name: Web
 # production build, Playwright + accessibility checks against the contract mock, and the
 # container image (pushed only from main), then the tag bump in the deploy chart (deploy/chart,
 # ADR 0041). See web/README.md.
+#
+# No job here is gated on which areas changed (ANR-1682), and that is the finding rather than an omission: every path
+# this workflow triggers on — web/**, docs/api/chat-api.yaml, the AG-UI schema, docs/api/examples/** — is an input of
+# every one of its jobs. The unit tests, the Playwright suites and the screenshots all read the golden streams through
+# web/mock (web/mock/scripts.ts, and web/e2e/screens.spec.ts through web/e2e/helpers.ts), the client is generated from the
+# contract by `pnpm gen:api`, and the image copies the contract and the schema. A `changes` job would compute areas no
+# job could use.
+#
+# The one saving here is wall clock (ANR-1682): `image` (about 9 min) used to start only after `check` (4.5 min) and `e2e`
+# (39–40 min) had finished, and now builds beside them; `image-push` is the only thing that waits for green. A pull
+# request also stops building the image a second time (that second build ran with `push: false`). Measured 2026-11-29.
+#
+# `screens` (20–22 min) is red on main (run 46238252129, 2026-11-29) and is left exactly as it was: not fixed here, and
+# not gated away.
 
 on:
   pull_request:
@@ -113,21 +127,14 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # The build runs BESIDE the tests (ANR-1682): only the push waits for them (`image-push`).
   image:
-    needs: [check, e2e]
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
-      - if: github.event_name == 'push'
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
       - id: tag
         run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
       # The static export served by Caddy (ADR 0047), tried as the chart runs it before anything is pushed: read-only, unprivileged,
@@ -150,13 +157,35 @@ jobs:
           cache-from: type=gha,scope=web
       - name: The image serves the export
         run: sh web/tests/image-smoke.sh web:smoke
-      # PRs build (proving the Dockerfile) but do not push.
+
+  # The push is the only thing that must wait for green (ANR-1682): the build above runs beside `check` and `e2e`, and this
+  # job starts only once both have passed. Same commit, same build arguments, same labels, rebuilt from the gha cache the
+  # build above wrote. On a pull request this job does not run at all, which also drops the second build a pull request
+  # used to make here with `push: false`.
+  image-push:
+    name: push the image
+    needs: [check, e2e, image]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: tag
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v7
         with:
           context: .
           file: web/Dockerfile
           platforms: linux/amd64
-          push: ${{ github.event_name == 'push' }}
+          push: true
           # Next inlines NEXT_PUBLIC_* at build time, so the sign-in redirect of a deployment (oauth2-proxy at the edge, ADR 0033)
           # is part of the image: without it a 401 is an error line, not a redirect to sign in. compose.yaml builds with the same.
           # NEXT_PUBLIC_BUILD_REVISION is the commit the web is built from: the web sends it with an export so that the
@@ -182,7 +211,9 @@ jobs:
   # github-actions is *unverified* for this repository (adam-rs's coder.yml does it in the same organisation).
   bump:
     name: bump the tag in the deploy chart
-    needs: image
+    # The push must wait for the tests, not only for the build (ANR-1682): `image-push` needs `check` and `e2e`, so a
+    # failed test skips the push and, through it, this bump — the tag never names an image that was not pushed.
+    needs: [check, e2e, image, image-push]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     concurrency:
@@ -229,3 +260,22 @@ jobs:
           done
           echo "could not push the bump" >&2
           exit 1
+
+  # What a required check should name once this repository has branch protection (it has none today, so this is
+  # future-proofing and not a repair). GitHub reports a job an `if:` skipped as `skipped`, and a required check that is
+  # skipped never reports the success protection waits for. This job always runs, needs every job above, and fails only
+  # when one of them failed or was cancelled.
+  gate:
+    name: gate
+    if: always()
+    needs: [check, e2e, screens, image, image-push, bump]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail when a needed job failed
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          echo "::error::a job this gate needs failed or was cancelled"
+          exit 1
+      - name: Say what ran
+        if: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+        run: echo "every job that ran succeeded; a skipped job is not a failure"

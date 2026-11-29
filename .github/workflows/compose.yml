@@ -10,6 +10,13 @@ name: Compose
 # split roles (dev/split-e2e.sh).
 #
 # Path filters mean this check must not be made "required" for unrelated PRs.
+#
+# Which jobs run (card ANR-1682): `scripts` is gated on `dev` (dev/**, which holds every script it shellchecks and every
+# mock server it tests). `mocks` is NOT gated, and that is the finding: it parses the compose files, runs dev/check-mocks.sh
+# and dev/stack-isolation-e2e.sh, builds the mock web search, compiles orch-e2e's wiremock_agent test (so it reads
+# orchestrator/crates/{a2a-mapping,agent-a2a,app,core}), and greps docs/ recursively for the OpenAPI documents the api-docs
+# profile must name — together, every path this workflow triggers on. `gate` is what a required check should name once this
+# repository has branch protection (it has none today).
 
 on:
   pull_request:
@@ -52,6 +59,28 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The cheap first job, under a minute: which areas changed (tools/ci/changes.sh). It fails OPEN — an unreadable range or
+  # a change to the rules themselves turns every area on — because a job that should have run and did not is the only real
+  # risk of this design.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      dev: ${{ steps.decide.outputs.dev }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The merge base of the two commits is what the diff starts from.
+          fetch-depth: 0
+      - name: Which areas changed
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: sh tools/ci/changes.sh
+
+  # Not gated: see the header — the compose files, dev/**, the four orchestrator crates, the e2e wiremock test and docs/ are
+  # all inputs of it.
   mocks:
     runs-on: ubuntu-latest
     steps:
@@ -147,7 +176,12 @@ jobs:
         if: always()
         run: docker compose --profile app down -v
 
+  # Gated on `dev`: every script it shellchecks (dev/*.sh, dev/coder, dev/mock-ci, dev/smee, dev/kagent) and every server
+  # it tests (dev/mock-mcp-search, dev/mock-oidc, dev/browser-auth, dev/searxng-mcp) lives there. A change to compose.yaml
+  # or to the orchestrator crates does not need it.
   scripts:
+    needs: changes
+    if: needs.changes.outputs.dev == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -169,3 +203,22 @@ jobs:
         run: |
           node --check dev/searxng-mcp/server.mjs
           node --test dev/searxng-mcp/server.test.mjs
+
+  # What a required check should name once this repository has branch protection (it has none today, so this is
+  # future-proofing and not a repair). GitHub reports a job an `if:` skipped as `skipped`, and a required check that is
+  # skipped never reports the success protection waits for. This job always runs, needs every job above, and fails only
+  # when one of them failed or was cancelled.
+  gate:
+    name: gate
+    if: always()
+    needs: [changes, mocks, scripts]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail when a needed job failed
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          echo "::error::a job this gate needs failed or was cancelled"
+          exit 1
+      - name: Say what ran
+        if: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+        run: echo "every job that ran succeeded; a job the changes decision skipped is not a failure"

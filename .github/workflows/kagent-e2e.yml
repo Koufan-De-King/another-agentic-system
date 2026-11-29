@@ -19,6 +19,11 @@ name: Kagent E2E
 #   kagent-1x  kind + Substrate + kagent 1.x + the orchestrator + dev/kagent-e2e.sh (about 20 to 30 minutes)
 #
 # Not part of Coder E2E (nor of dev/e2e-all.sh) on purpose: it needs a cluster.
+#
+# No `changes` job here (card ANR-1682): `static` already is the cheap first job (about a minute) and `kagent-010` needs it,
+# so a second mechanism would decide the same thing twice. Its inputs are every path this workflow triggers on — the A2A
+# client, the mapping, the app, the ports, the store, dev/kagent, the scenario and the compose override — so no area could
+# gate either cluster job away. `kagent-1x` is already gated on the event (weekly and on demand only).
 
 on:
   pull_request:

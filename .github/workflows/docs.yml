@@ -15,6 +15,17 @@ name: Docs
 #
 # A pull request must not break a client of docs/api/chat-api.yaml: tools/api-breaking-check compares it
 # with the base branch (a deliberate break needs a `!` in the title).
+#
+# Which jobs run (card ANR-1682): `check` is unconditional and stays so — it is 27 s, and it walks every Markdown file,
+# every crate README's existence, the screen stills and every tracked file (`tools/check-private-names.sh`), so it reads
+# the whole repository. `agui-goldens` is gated on `agui` (docs/api/examples/**, tools/agui-conformance/**, the AG-UI
+# schema) and `api-breaking` on `contract` (docs/api/chat-api.yaml, tools/api-breaking-check/**). A pull request that
+# changes only docs prose therefore runs `check` and nothing else — that is the whole saving of this workflow. The rules
+# are tools/ci/changes.sh, and their test (tools/ci/changes-test.sh) runs here, in `check`, because it needs no Rust and no
+# Node dependencies and this job already is the repository-tooling check.
+#
+# `gate` is what a required check should name once this repository has branch protection (it has none today): GitHub
+# reports a job an `if:` skipped as `skipped`, and a required check that is skipped never reports success.
 
 on:
   pull_request:
@@ -29,6 +40,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The cheap first job, under a minute: which areas changed (tools/ci/changes.sh). It fails OPEN — an unreadable range or
+  # a change to the rules themselves turns every area on — because a job that should have run and did not is the only real
+  # risk of this design. This workflow runs on every pull request, so it is also where the rules themselves are tested.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      agui: ${{ steps.decide.outputs.agui }}
+      contract: ${{ steps.decide.outputs.contract }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The merge base of the two commits is what the diff starts from.
+          fetch-depth: 0
+      - name: Which areas changed
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: sh tools/ci/changes.sh
+
+  # Unconditional on purpose: 27 s, and it reads the whole repository (every link, every diagram, every crate README, the
+  # screen stills, every tracked file). It is also where the change rules are tested and linted.
   check:
     runs-on: ubuntu-latest
     steps:
@@ -40,13 +74,23 @@ jobs:
         run: node tools/agents/sync.mjs --check
       - name: Check that no tracked file names a private repository
         run: sh tools/check-private-names.sh
+      - name: The change rules are shellcheck-clean
+        # The same linter the dev scripts get (compose.yml). They decide which jobs run, so they are held to it here,
+        # where every pull request runs.
+        run: shellcheck tools/ci/*.sh
+      - name: The change rules decide what they are asserted to decide
+        # Throwaway repositories in a temporary directory: no GitHub, no network, no Rust, no Node dependencies.
+        run: sh tools/ci/changes-test.sh
       - name: Install pinned checker dependencies
         run: npm --prefix tools/docs-check ci --no-fund --no-audit
       - name: Check diagrams, links and images
         run: node tools/docs-check/check-docs.mjs
 
+  # Gated on `agui`: it reads docs/api/examples/agui/*.agui.json through @ag-ui/client, with tools/agui-conformance.
   agui-goldens:
     name: AG-UI goldens
+    needs: changes
+    if: needs.changes.outputs.agui == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -58,10 +102,12 @@ jobs:
       - name: Read every golden through the reference client
         run: node tools/agui-conformance/check.mjs
 
+  # Gated on `contract`: it compares docs/api/chat-api.yaml with the base branch, and runs its own tests.
   api-breaking:
     name: API breaking changes
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.contract == 'true'
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -81,3 +127,22 @@ jobs:
           allow=""
           if printf '%s' "$TITLE" | grep -Eq '^[a-z]+(\([^)]*\))?!:'; then allow="--allow"; fi
           node tools/api-breaking-check/check.mjs --base "$BASE" $allow
+
+  # What a required check should name once this repository has branch protection (it has none today, so this is
+  # future-proofing and not a repair). GitHub reports a job an `if:` skipped as `skipped`, and a required check that is
+  # skipped never reports the success protection waits for. This job always runs, needs every job above, and fails only
+  # when one of them failed or was cancelled.
+  gate:
+    name: gate
+    if: always()
+    needs: [changes, check, agui-goldens, api-breaking]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail when a needed job failed
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          echo "::error::a job this gate needs failed or was cancelled"
+          exit 1
+      - name: Say what ran
+        if: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+        run: echo "every job that ran succeeded; a job the changes decision skipped is not a failure"

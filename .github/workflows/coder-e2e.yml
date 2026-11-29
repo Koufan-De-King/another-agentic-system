@@ -73,6 +73,14 @@ name: Coder E2E
 # The path filters are broad on purpose: a change to the orchestrator, the web UI, the API contract
 # or the dev stack must meet the coder. Path filters mean this check must not be made "required"
 # for unrelated PRs.
+#
+# No `changes` job here (card ANR-1682), on purpose: `coder-e2e` builds the orchestrator and the web image, pulls the coder
+# and runs every scenario of the local stack, so its inputs are every path this workflow triggers on — compose.yaml,
+# dev/**, orchestrator/**, web/** and the API contract. `vendored` (dev/coder/** and the coder's image pin) is the cheap
+# first job, and a change to the vendored files changes what the stack runs, so it cannot let `coder-e2e` be skipped
+# either. A `changes` job would compute areas nothing could use; the lever here is the path filters above, which are
+# already the narrowest that are true. This is the longest job in the repository (22.5 min with a warm cache) and the one
+# we would most like to skip — the honest answer is that its inputs are everything it builds.
 
 on:
   pull_request:
