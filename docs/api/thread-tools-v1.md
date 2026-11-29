@@ -444,6 +444,7 @@ configuration ([ADR 0009](../decisions/0009-swappable-implementations-at-build-t
 | 10 (built 2026-10-03) | `ask_agent`: the addressed agent asks a mentioned agent. The orchestrator runs it as a nested child task on the same thread, its steps under the step of the agent that asked, and returns its result to the call, with progress notifications. The asked agent's own token has `caller = ask:<n>` and a `depth`. | asks | [below](#ask_agent), [ADR 0026](../decisions/0026-agent-mentions-as-structured-references.md) |
 | built (6a, 2026-10-14) | `request_upload`: a presigned `PUT` for one file too large for the message, for an agent whose message activated `uploads/v1`. `main` only; listed to the thread's addressed agent only while the deployment offers uploads and its live card lists `uploads/v1` and `thread-tools/v1`. A refusal is a tool error whose text starts with a code (`not_activated`, `too_large`, `over_limit`, `unsupported`, `bad_request`, `caller_not_allowed`, `task_over`, `unavailable`). | uploads (a provider, `UploadTools`, mounted when `artifacts.upload` is set) | [`uploads-v1.md`](uploads-v1.md#3-the-tool-request_upload) |
 | built (windows slice 3, 2026-11-28), **on the fake adapter only** | `window_open`, `window_look`, `window_act`, `window_close`: a view onto a page the run produces, driven by the addressed agent. `main` only (an asked agent is offered none and a call by name is `not_main_caller`, before any adapter call). A refusal is a tool error whose text starts with a code (`not_main_caller`, `window_unknown`, `url_refused`, `too_many_windows`, `invalid`, `unavailable`). | windows (a provider, `WindowTools`, mounted by the binary only in a build with the Cargo feature `window-fake`) | [`windows-v1.md`](windows-v1.md), [ADR 0092](../decisions/0092-a-window-is-a-port-on-the-runs-side-and-the-orchestrator-serves-its-tools.md) |
+| built (2026-11-29, ANR-644) | `secret_collect`: a key a person pasted is checked, proved **once** against its provider and only then kept in the vault; the agent gets `{name, version, where}` and never the bytes. `main` only (an asked agent is offered none and a call by name is `not_main_caller`, before the arguments are read). A refusal is a tool error whose text starts with a code (`invalid`, `key_malformed`, `key_rejected`, `unavailable`). | secrets (a provider, `SecretCollect`, mounted by a composition root that has a `VaultStore` and a `KeyProver`) | [below](#secret_collect), [ADR 0083](../decisions/0083-trusted-components-the-agent-names-and-the-client-draws.md) |
 
 An agent should expose to its model **every tool the endpoint lists, under the listed name**, and re-read the list at
 each model turn: it is not hard-wired to `get_ui_catalog`.
@@ -556,6 +557,76 @@ empty and oversize refused, refused once the thread is done or cancelled, refuse
 token once one announced), `crates/core/tests/turn_output.rs` and the property test of `properties.rs` (the rule over any
 sequence), `crates/app/tests/answers.rs`, and the whole loop in `crates/e2e/tests/thread_tools.rs` on both stores with the
 fake agent's `turn-output` scripts (the `turn-output` golden of [`examples/`](examples/README.md)).
+
+### `secret_collect`
+
+*Built 2026-11-29 (ANR-644).* The server side of the owner's ruling of 2026-11-22 (decision row 114): **a pasted key
+gets a format check and a test call before it is saved**, and an agent gets only a reference. The client side of the
+same ruling is the trusted component `SecretCollect` of
+[ADR 0083](../decisions/0083-trusted-components-the-agent-names-and-the-client-draws.md), which never puts a value in a
+data model, so no action context can carry it; this tool is for the case this contract names: an agent was handed a key
+and must keep it.
+
+Input:
+
+```json
+{"type": "object",
+ "properties": {
+   "name": {"type": "string", "minLength": 1, "maxLength": 80,
+     "description": "The person's own name for the secret: 1 to 80 characters, no '#'."},
+   "provider": {"type": "string", "enum": ["anthropic", "github", "openai"]},
+   "value": {"type": "string", "minLength": 1, "maxLength": 4096}},
+ "required": ["name", "provider", "value"],
+ "additionalProperties": false}
+```
+
+Output, as `structuredContent` and as the same JSON in one text content:
+
+```json
+{"type": "object",
+ "properties": {
+   "name": {"type": "string"},
+   "version": {"type": "integer", "minimum": 1},
+   "where": {"type": "string", "description": "The reference a configuration names: vault:<name>#v<n>."}},
+ "required": ["name", "version", "where"],
+ "additionalProperties": false}
+```
+
+For example `{"name": "prod key", "version": 1, "where": "vault:prod key#v1"}`: `where` is the reference of
+[ADR 0083](../decisions/0083-trusted-components-the-agent-names-and-the-client-draws.md)'s amendment, which the agent
+may write into a configuration (as `secretRef` or `signingSecretRef`); the key itself is in no member, ever.
+
+**The order, and what a refusal leaves behind.** The arguments are read; the name must be a vault name and the
+provider one of the three (`invalid`); the **shape** of the value is checked against that provider, in one place
+(`orch_ports::check_format`: the prefixes and length the provider issues, no white space, at most 4096 bytes) and a
+value that is not shaped like a key of it is `key_malformed`; the provider is then asked **once**, with the key, by the
+`KeyProver` port (`key_rejected` when the provider answers that the key is not its own; `unavailable` when it could not
+be asked); and **only then** is the vault written (`VaultStore::put`, a new version of the name). A malformed key and a
+key the provider rejects both leave the vault exactly as it was — no version is written and no version number is used
+up — and both refuse with a sentence that **never quotes the value**. The shape check is a cheap refusal of the obvious
+mistake, not a proof: the provider's answer is the proof, and a key that passes the shape is only a candidate until it
+answers.
+
+**Codes.** `not_main_caller` (the caller is not the thread's addressed agent: checked before the arguments are read),
+`invalid` (a missing, mistyped or unknown member, a name the vault refuses, a provider that is not one of the three),
+`key_malformed` (the shape), `key_rejected` (the provider's own no), `unavailable` (the provider could not be asked, the
+vault could not keep a proved key, or the call was cut off after 30 seconds: a retry can help). Every failure is a tool
+error (`isError: true`), never a protocol error.
+
+**Nothing of the key is kept outside the vault.** No response, no step, no event and no log line holds the value: the
+arguments are moved into a buffer that is wiped when the call ends, the material wipes its own copy, and nothing here
+formats a value into an error or a log line. `tests/secret_collect_logs.rs` captures every line at TRACE, under the
+filter the binary builds, with a canary.
+
+**A second call is a second version.** The tool is not idempotent: calling it again with the same name and key writes
+`#v2`, as any other write of a name does, and the versions before it stay readable for 24 hours
+(`VaultStore`'s `SUPERSEDED_GRACE`). An agent that is not sure whether its last call landed should read the thread
+rather than send the key again.
+
+**Not built here.** The composition root that mounts this tool with a real `KeyProver` (an HTTP adapter that calls each
+provider's own read with the key: `GET /v1/models` for an OpenAI-compatible server, `GET /user` for GitHub) is a later
+slice: today the port, the refusing `NoKeyProver` and the testkit's fake are what exist, and a deployment that mounts
+the tool over `NoKeyProver` refuses every key rather than saving one unproved.
 
 ## Attached servers and the relay (slice 8)
 

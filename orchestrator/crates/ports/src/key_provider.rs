@@ -172,7 +172,7 @@ pub fn check_format(provider: KeyProvider, key: &str) -> Result<(), KeyFormatErr
     let Some(rest) = shape
         .prefixes
         .iter()
-        .find_map(|prefix| key.strip_prefix(prefix))
+        .find_map(|prefix| key.strip_prefix(*prefix))
     else {
         return refuse("it does not start with the prefix this provider issues");
     };

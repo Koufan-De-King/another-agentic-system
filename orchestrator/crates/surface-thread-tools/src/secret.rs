@@ -229,6 +229,13 @@ impl<V: VaultStore, P: KeyProver> SecretCollect<V, P> {
                     ),
                 );
             }
+            // `KeyProofError` is non-exhaustive: a later variant is not a verdict on the key
+            Err(_) => {
+                return refused(
+                    "unavailable",
+                    &format!("{provider} did not say whether the key works, so nothing was saved"),
+                );
+            }
         }
         match self.vault.put(&ctx.owner, &name, &material).await {
             Ok(reference) => CallToolResult::structured(json!({

@@ -18,10 +18,13 @@ pub struct ProvedCall {
     pub len: usize,
 }
 
+/// What the fake answers, for every key it is asked about.
+type Verdict = Box<dyn Fn(KeyProvider, &SecretMaterial) -> Result<(), KeyProofError> + Send + Sync>;
+
 /// A [`KeyProver`] whose verdict the test chose.
 pub struct FakeKeyProver {
     calls: Mutex<Vec<ProvedCall>>,
-    verdict: Box<dyn Fn(KeyProvider, &SecretMaterial) -> Result<(), KeyProofError> + Send + Sync>,
+    verdict: Verdict,
 }
 
 impl std::fmt::Debug for FakeKeyProver {

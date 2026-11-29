@@ -31,6 +31,7 @@ cookie, `X-Auth-Request-Email` never read, and **not under `/mcp`**, which belon
 | `AskTools::new(app)`, `.with_heartbeat(d)` (`AskTools<P>`, a `ThreadToolProvider`), `ASK_TOOL_NAME`, `ASK_HEARTBEAT` (30 s), `ASK_WAIT_MARGIN` (30 s), `ASK_MAX_MESSAGE_CHARS` (16 000) | `ask_agent` ([below](#ask_agent)): the limits and the deadline are the application's (`App::ask_limits`) |
 | `UploadTools::new(app)` (`UploadTools<P>`, a `ThreadToolProvider`), `UPLOAD_TOOL_NAME` (`request_upload`), `UPLOAD_CALL_TIMEOUT` (30 s) | the provider of `request_upload` ([`uploads-v1.md`](../../../docs/api/uploads-v1.md#3-the-tool-request_upload), [ADR 0058](../../../docs/decisions/0058-large-files-go-up-through-a-presigned-url-the-orchestrator-gives-the-agent.md)), added by the binary with `with_provider`; [below](#request_upload) |
 | `WindowTools::new(Arc<W>)` (`WindowTools<W: Window>`, a `ThreadToolProvider`), `WINDOW_OPEN`, `WINDOW_LOOK`, `WINDOW_ACT`, `WINDOW_CLOSE`, `WINDOW_CALL_TIMEOUT` (30 s) | the four window tools ([`windows-v1.md`](../../../docs/api/windows-v1.md), [ADR 0092](../../../docs/decisions/0092-a-window-is-a-port-on-the-runs-side-and-the-orchestrator-serves-its-tools.md)) over a [`Window`](../window/README.md) adapter. Listed and callable by the `main` caller only: an asked agent is offered none and a call by name is the tool error `not_main_caller: …` **before the arguments are read and before any adapter call**. Every other failure is a tool error whose text starts with the code (`window_unknown`, `url_refused`, `too_many_windows`, `invalid`, `unavailable`). The binary mounts it with the fake adapter only in a build with its Cargo feature `window-fake`; the access tier and the network tier of the message are **not** read (nothing carries them to a tool). `tests/windows.rs` holds the cases, with a counting adapter |
+| `SecretCollect::new(Arc<V>, Arc<P>)` (`SecretCollect<V: VaultStore, P: KeyProver>`, a `ThreadToolProvider`), `SECRET_COLLECT` (`secret_collect`), `SECRET_CALL_TIMEOUT` (30 s) | **a key a person pasted, kept only once its provider has accepted it** (ANR-644, decision row 114 of 2026-11-22; [below](#secret_collect)). Listed and callable by the `main` caller only: an asked agent is offered none and a call by name is the tool error `not_main_caller: …` **before the arguments are read**. `{name, provider, value}` goes through the shape check of `orch_ports::check_format`, then one call to the `KeyProver`, and **only then** `VaultStore::put`; the answer is `{name, version, where}` (the reference `vault:<name>#v<n>`), never the bytes. Every failure is a tool error whose text starts with a code (`invalid`, `key_malformed`, `key_rejected`, `unavailable`). Mounted by a composition root that has a vault and a prover; `tests/secret_collect.rs` and `tests/secret_collect_logs.rs` hold the cases |
 | `ToolCtx { owner, claims, meta, progress, cancel }` | what a provider knows of the call: the thread's owner, the verified `Claims` (thread, job, agent, caller, depth), the request's `_meta`, a `ProgressSink` (`send(progress, message)`; a no-op when the client sent no `progressToken`) and a `CancellationToken` |
 
 ### The guard
@@ -75,6 +76,29 @@ built-in, because whether it exists depends on the deployment and on the agent. 
   order and the card, a call to the agent, is read last: a request that is too large or over the job's limits is told so whether or not the card can be read. Annotations: not read-only, not destructive, idempotent, closed world.
 * **The answer is a secret for its minutes**: the URL opens one key for one `PUT`. Nothing here logs it or the id, nothing is written (the store signs, the id
   keeps no table), and the result goes to the agent alone.
+
+### `secret_collect`
+
+`SecretCollect` (ANR-644, the owner's ruling of 2026-11-22, decision row 114: *a pasted key gets a format check and a
+test call before it is saved*, and agents get only a reference). The client half of that ruling is the trusted
+component `SecretCollect` of [ADR 0083](../../../docs/decisions/0083-trusted-components-the-agent-names-and-the-client-draws.md),
+which never puts a value in a data model; this is the tool for the case the contract names: an agent was handed a key
+and must keep it.
+
+* **The order is the contract, and every refusal before the last step writes nothing.** The arguments are read
+  (`name`, `provider`, `value`, and nothing else); the name is a `VaultName` and the provider one of
+  `orch_ports::KeyProvider::ALL` (`invalid` otherwise); the shape of the key is checked by
+  `orch_ports::check_format` (`key_malformed`); the provider is asked **once** through `KeyProver::prove`
+  (`key_rejected` when the provider says no, `unavailable` when it could not be asked); and **only then** is
+  `VaultStore::put` called. A malformed key and a rejected one both leave the vault at the version it had —
+  `tests/secret_collect.rs` shows it by asking for the next version.
+* **The answer is `{name, version, where}`** as structured content and the same JSON as text, `where` being the
+  reference a configuration names (`vault:<name>#v<n>`, [ADR 0083](../../../docs/decisions/0083-trusted-components-the-agent-names-and-the-client-draws.md)
+  amendment). The key is in no answer, no log line and no event: the arguments are moved into a `Zeroizing` buffer,
+  `SecretMaterial` wipes what it holds, no error is built from a value, and a call's timeout is the only thing logged.
+* **`main` only.** A key is the person's, and an asked agent works for the agent that asked it: an asked agent is
+  offered none and a call by name is `not_main_caller` before the arguments are read.
+* Annotations: not read-only, not destructive, **not idempotent** (a second call is a second version), open world.
 
 ### `ask_agent`
 
@@ -165,4 +189,14 @@ nothing, so any replica serves any request; a call is one `application/json` res
 * `tests/user_relay_logs_default.rs`, `_info.rs`, `_named.rs`, `_warn.rs` (one process each, one scenario in `tests/support/hostile_logs.rs`): the whole relay against `HostileToolServer` (a 500 to the `GET` and the `DELETE` of a session, the credential said back in the handshake's `instructions`, in a notification before it and in every result, a secret in the URL's path), the log captured under the filter the binary builds for **`RUST_LOG` unset**, for **`RUST_LOG=info`** (the chart's) and, as controls, for `info,rmcp=info` (the library's lines are there and hold the server's words: the other two prove something) and `info,rmcp=warn` (the library's lines are there and hold no URL and no body): no secret in any line, and no `rmcp::` line at the first two.
 * `tests/relay.rs`: the relay on `MemoryToolServers` over the in-memory stack: naming, `_meta`, the icon, a schema with no type, names that do not fit; the allow-list; the agent filter (at attach time and in the relay's own list); a server that cannot be listed; a call (the upstream sees the bearer and not the agent's `_meta`, one step with input, output and the server's icon, the credential in no event); `callId` and `parentStepId`; every row of the error table (unreachable, timeout, refused credentials, a JSON-RPC error, `isError`, a result over 256 KiB, a dropped call ends `canceled`); a detached or unknown name is `-32602` with no step and no call upstream; a task that is over; a bad relay configuration. An asked agent's call is a step under `ask-<n>` attributed to it, and its tools end with its ask.
 
+* `tests/secret_collect.rs` (ANR-644): `secret_collect` after the built-ins with object schemas; a malformed key
+  (not a key, a bare prefix, a paste cut short, another provider's key, white space, empty) is `key_malformed` with
+  the provider **never asked** and the vault untouched; a name the vault refuses, a provider that does not exist and
+  an extra argument are `invalid`; a well-formed key the provider rejects is `key_rejected` with the provider asked
+  **exactly once** and the vault untouched (the control: the next good key is version 1); a good key is version 1,
+  answers the reference, is read back byte for byte from the vault, is proved once and written once (a second call is
+  version 2), and is in no answer and no event; an asked agent is offered none and refused before the arguments.
+  `tests/secret_collect_logs.rs` (a test of its own process) captures every log line at TRACE under the binary's filter
+  with a canary, and finds the kept key once — the canary — and the malformed and the rejected ones not at all, while
+  the vault is read to show the kept one really is held.
 The review added to `tests/user_relay.rs`: a definition that moves while its credential is leased is read again and the lease goes to no other URL (a call, a listing, and a definition that moves twice is not called); a lease of seven bytes is not lent; a person is held to 2 requests and a place freed is taken, the process to 2 whoever asks (both with the broker's lease count: a request that waits asks for none); a tool named with the credential is not offered; the title, the input and output schemas and the number of tools are bounded; a credential that straddles the cut of a long result does not survive as a beginning; a 403 with no challenge and a 401 to a server added with no credential fail the step and change no state, and a 401 after the person re-keyed the server meanwhile still does not overwrite it. Unit tests in `src/relay/limits.rs` (the two semaphores, a place freed, an owner forgotten) and `src/relay/own.rs` (the beginning of a secret at the end of a cut text, at a character boundary).
