@@ -6,7 +6,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::sse::Sse;
 use axum::response::{IntoResponse, Response};
-use orch_agui_projection::{Audience, Projector};
+use orch_agui_projection::Projector;
 use orch_agui_projection::{
     InputError, SignedSource, ThreadMeta, ThreadView, Translation, held_message_ids,
     release_selector, thread_id_of, translate_with_warnings,
@@ -27,6 +27,7 @@ use orch_core::{
 use orch_ports::{Clock, Ports, Principal};
 
 use crate::refuse::{check_accept, check_json, input_error};
+use crate::snapshots::{self, Snapshots};
 use crate::stream::{Feed, Start, frames};
 use crate::{Intake, MAX_BODY_BYTES, State as SurfaceState};
 
@@ -34,8 +35,6 @@ use crate::{Intake, MAX_BODY_BYTES, State as SurfaceState};
 const THREAD_FORK_KEY: &str = "vymalo.fork";
 /// Longest `runId` or message id we record in the log.
 const MAX_ID_BYTES: usize = 256;
-/// Events per page when the log is read.
-const PAGE: u32 = 500;
 /// A request that keeps racing another for the same thread gives up after this many looks.
 const MAX_ATTEMPTS: usize = 3;
 
@@ -93,6 +92,7 @@ pub(crate) async fn run<P: Ports>(
     for _ in 0..MAX_ATTEMPTS {
         if let Some(feed) = attempt(
             &state.app,
+            &state.snapshots,
             &principal,
             &agent,
             thread,
@@ -457,21 +457,12 @@ pub(crate) fn meta_of(thread: &ThreadRecord) -> ThreadMeta {
 }
 
 /// Every event of the thread, oldest first.
-async fn load_events<P: Ports>(
+async fn whole_log<P: Ports>(
     app: &App<P>,
     principal: &Principal,
     id: ThreadId,
 ) -> Result<Vec<Event>, AppError> {
-    let mut all: Vec<Event> = Vec::new();
-    loop {
-        let after = all.last().map_or(0, |e| e.seq);
-        let page = app.list_events(principal, id, after, PAGE).await?;
-        let full = page.len() >= PAGE as usize;
-        all.extend(page);
-        if !full {
-            return Ok(all);
-        }
-    }
+    snapshots::load_events(app, principal, id, 0).await
 }
 
 /// The idempotency key of an input: a retry of the same message (or of the same answer or
@@ -612,6 +603,7 @@ fn claims_of(
 /// of it (an attach).
 async fn attempt<P: Ports>(
     app: &std::sync::Arc<App<P>>,
+    snapshots: &Snapshots,
     principal: &Principal,
     agent: &AgentId,
     thread: ThreadId,
@@ -631,16 +623,11 @@ async fn attempt<P: Ports>(
     } = *requested;
     let user = &principal.user;
     // The thread as the log holds it now, if there is one, and the person may act on it: a run
-    // writes (a thread someone else owns is not the caller's to run, ADR 0033).
+    // writes (a thread someone else owns is not the caller's to run, ADR 0033). Its projection is
+    // the one the cache holds plus the events the log has after it, so a long thread is not folded
+    // again on every send (ANR-1701, `snapshots`).
     let known = match app.find_thread(principal, thread).await? {
-        Some(record) => {
-            let events = load_events(app, principal, thread).await?;
-            let mut projector = Projector::new(meta_of(&record));
-            for event in &events {
-                let _ = projector.apply(event, Audience::Viewer);
-            }
-            Some((record, events, projector))
-        }
+        Some(record) => Some((record, snapshots.fold(app, principal, &record).await?)),
         None => None,
     };
     // The ids the MCP surface derives from a user and a request id are not for a consumer to
@@ -658,11 +645,14 @@ async fn attempt<P: Ports>(
     // when this is that fork (the response to the first attempt was lost: attach, write nothing),
     // any other thread with this id is a conflict (ADR 0042, decision 9).
     let replay = match (&known, fork) {
-        (Some((record, events, _)), Some(fork)) => {
+        (Some((record, _)), Some(fork)) => {
+            // A fork's log begins with a copy of its parent's up to the cut, so telling this fork
+            // from another one reads the whole log, not the tail the cache may hold.
+            let events = whole_log(app, principal, thread).await?;
             let cut = record.forked_from.map_or(0, |f| f.seq);
-            let mine = fork_message(events, cut)
+            let mine = fork_message(&events, cut)
                 .is_some_and(|m| m.run_id.as_deref() == Some(input.run_id.as_str()));
-            if !(mine && is_fork_at(record, events, fork.from, fork.after)) {
+            if !(mine && is_fork_at(record, &events, fork.from, fork.after)) {
                 return Err(Problem::new(
                     StatusCode::CONFLICT,
                     format!(
@@ -677,13 +667,13 @@ async fn attempt<P: Ports>(
         _ => false,
     };
     let view = match &known {
-        Some((_, _, projector)) => projector.view(user),
+        Some((_, folded)) => folded.projector.view(user),
         None => ThreadView::new_thread(user.clone()),
     };
     // A thread keeps the id it was created with, which may be an alias of the agent the URL names
     // (ADR 0049): that is the same agent.
     let requested = match &known {
-        Some((record, _, _)) if app.canonical_agent(&record.target.agent_id) == *agent => {
+        Some((record, _)) if app.canonical_agent(&record.target.agent_id) == *agent => {
             &record.target.agent_id
         }
         _ => agent,
@@ -692,7 +682,7 @@ async fn attempt<P: Ports>(
     // A thread's gate is fixed when it is created (ADR 0016). A run that continues the thread
     // (a follow-up, an answer, the loser of a race to create it) and asks for a different one
     // is refused, not silently served under the gate the thread has.
-    if let (Some((record, _, _)), Some(request)) = (&known, gate)
+    if let (Some((record, _)), Some(request)) = (&known, gate)
         && app.gate_request_changes(&record.job.gate, request)?
     {
         return Err(Problem::new(
@@ -761,18 +751,15 @@ async fn attempt<P: Ports>(
     }
     let held = held_message_ids(input);
 
-    let last_seq = known
-        .as_ref()
-        .and_then(|(_, events, _)| events.last())
-        .map_or(0, |e| e.seq);
+    let last_seq = known.as_ref().map_or(0, |(_, folded)| folded.seq);
 
-    // Nothing new, and the run exists: an attach. Fold the whole log again, this time to write
-    // that run's frames.
+    // Nothing new, and the run exists: an attach. Fold the log again, this time to write that
+    // run's frames.
     if replay && !inputs.is_empty() {
         tracing::warn!(%thread, run = %input.run_id, "a replay of a fork was given something new; it was ignored");
     }
     if inputs.is_empty() || replay {
-        let Some((record, events, _)) = known else {
+        let Some((record, folded)) = known else {
             // `translate` refuses this with 422; a new thread has no run to attach to.
             return Err(input_error(&InputError::NothingToRun {
                 run_id: input.run_id.to_string(),
@@ -785,9 +772,20 @@ async fn attempt<P: Ports>(
             (false, None) | (true, _) => input.run_id.to_string(),
         };
         tracing::debug!(%thread, run = %run, "attaching to a run");
+        // The response is the log's frames from that run's `RUN_STARTED`. The cache holds a prefix
+        // of the fold: when the run opened **after** it, the tail is all the stream needs, and when
+        // it opened inside it the whole log is folded, as every attach did before the cache.
+        let (projector, backlog) = if folded.whole || !folded.projector.has_run(&run) {
+            (folded.projector, folded.events)
+        } else {
+            (
+                Projector::new(meta_of(&record)),
+                whole_log(app, principal, thread).await?,
+            )
+        };
         return Ok(Some(Feed {
-            projector: Projector::new(meta_of(&record)),
-            backlog: events.into(),
+            projector,
+            backlog: backlog.into(),
             live: app.thread_feed(principal, thread, last_seq).await?,
             start: Start::Run(run),
             held,
@@ -883,7 +881,7 @@ async fn attempt<P: Ports>(
                 Creation::Exists => Ok(None),
             }
         }
-        Some((_, _, projector)) => {
+        Some((_, folded)) => {
             if !tools.is_empty() {
                 tracing::warn!(%thread, "{THREAD_TOOLS_KEY} on a run that continues a thread was ignored; use PUT /api/threads/{{id}}/tools");
             }
@@ -942,7 +940,7 @@ async fn attempt<P: Ports>(
                 Start::Seq(start.unwrap_or(last_seq + 1))
             };
             Ok(Some(Feed {
-                projector,
+                projector: folded.projector,
                 backlog: std::collections::VecDeque::new(),
                 live: app.thread_feed(principal, thread, last_seq).await?,
                 start,

@@ -1361,6 +1361,44 @@ pub trait ThreadStore:
         limit: u32,
     ) -> impl Future<Output = Result<Vec<Event>, StoreError>> + Send;
 
+    /// Up to `limit` `user_message` events of `thread` after `after`, oldest first: the one kind an
+    /// asked agent is told about the person (`App::person_said` of `orch-app`), which would
+    /// otherwise read every event of the log and drop all but a few (ANR-1701). The events come
+    /// back as they are stored, so the caller keeps what it needs and pages on from the last one's
+    /// `seq`; a page shorter than `limit` is the end of the log.
+    ///
+    /// **Provided**: the default pages through [`list_events`](Self::list_events) and keeps the
+    /// kind, so an implementer that has not written the query keeps compiling and answers the same,
+    /// slower. Every store of this repository overrides it, and every schema of this repository
+    /// carries the `(thread_id, kind, seq)` index it reads.
+    fn user_messages(
+        &self,
+        thread: ThreadId,
+        after: i64,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<Event>, StoreError>> + Send {
+        async move {
+            let mut found = Vec::new();
+            let mut from = after;
+            loop {
+                let page = self.list_events(thread, from, limit).await?;
+                let short = page.len() < limit as usize;
+                for event in page {
+                    from = event.seq;
+                    if event.kind() == EventKind::UserMessage {
+                        found.push(event);
+                        if found.len() >= limit as usize {
+                            return Ok(found);
+                        }
+                    }
+                }
+                if short {
+                    return Ok(found);
+                }
+            }
+        }
+    }
+
     /// The `at` of every `user_message` event of `owner`'s threads at or after `since`, oldest
     /// first: what a role's `messages_per_minute` counts before a message is written (ADR 0081,
     /// decisions 2 and 3). A query over the log and never an in-memory counter, so every replica

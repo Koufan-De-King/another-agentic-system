@@ -1939,6 +1939,25 @@ impl ThreadStore for SqliteStore {
         .await
     }
 
+    async fn user_messages(
+        &self,
+        thread: ThreadId,
+        after: i64,
+        limit: u32,
+    ) -> Result<Vec<Event>, StoreError> {
+        // the index `events_thread_kind_seq` of `schema.rs` is this statement
+        self.call(move |conn| {
+            rows(
+                conn,
+                "SELECT seq, at, kind, actor, data FROM events \
+                 WHERE thread_id = ?1 AND kind = 'user_message' AND seq > ?2 ORDER BY seq LIMIT ?3",
+                &[&thread.0.to_string(), &after, &i64::from(limit)],
+                |row| event_from_row(thread, row),
+            )
+        })
+        .await
+    }
+
     async fn messages_since(
         &self,
         owner: &UserId,

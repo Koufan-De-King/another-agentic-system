@@ -629,6 +629,20 @@ impl Projector {
         self
     }
 
+    /// What the projection knows of the thread besides its log: the parts of the thread record
+    /// its frames carry ([`ThreadMeta`]).
+    pub fn meta(&self) -> &ThreadMeta {
+        &self.meta
+    }
+
+    /// Whether the log has already opened the run `id` (a `RUN_STARTED` was written for it): what a
+    /// stream that starts from a projection folded earlier asks before it replays the run a client
+    /// attached to (ANR-1701). `false` means the run, if the log holds it, opened after the events
+    /// folded so far.
+    pub fn has_run(&self, id: &str) -> bool {
+        self.run_ids.contains(id)
+    }
+
     /// Whether a text message **of the log** is open on the wire: a frame written now is not a
     /// resume point, because reconnecting there would split the message
     /// ([`Frame::resume_id`]). Words still being written, which are not in the log, do not count.

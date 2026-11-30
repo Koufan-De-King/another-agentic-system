@@ -65,6 +65,7 @@ mod connect;
 mod history;
 mod refuse;
 mod run;
+mod snapshots;
 mod stream;
 
 use std::sync::Arc;
@@ -91,6 +92,9 @@ pub(crate) struct State<P: Ports> {
     pub(crate) lifetime: Duration,
     /// What the run route asks of a prompt.
     pub(crate) intake: Intake,
+    /// The thread projections this process has folded already, reused by the requests that read
+    /// the same thread (ANR-1701, [`snapshots`]): read-side, per-process, and never authoritative.
+    pub(crate) snapshots: Arc<snapshots::Snapshots>,
 }
 
 /// What the run route asks of a person's prompt, and what it records beside a signed one
@@ -113,6 +117,7 @@ impl<P: Ports> Clone for State<P> {
             keepalive: self.keepalive,
             lifetime: self.lifetime,
             intake: self.intake.clone(),
+            snapshots: Arc::clone(&self.snapshots),
         }
     }
 }
@@ -141,6 +146,7 @@ pub fn routes<P: Ports>(
         keepalive: sse_keepalive,
         lifetime: sse_lifetime,
         intake,
+        snapshots: Arc::new(snapshots::Snapshots::new()),
     };
     let streaming = Router::new()
         .route("/agui/agents/{agent_id}", post(run::run::<P>))

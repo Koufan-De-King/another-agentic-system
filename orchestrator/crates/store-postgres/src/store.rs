@@ -81,6 +81,7 @@ fn migrator() -> Result<Migrator, StoreError> {
         "0042_owner_move.sql",
         "0043_owner_functions_pin_search_path.sql",
         "0044_user_memories.sql",
+        "0045_events_kind_index.sql",
     )
     .map_err(migrate_err)?;
     Migrator::new(MIGRATIONS_TABLE, migrations).map_err(migrate_err)
@@ -2290,6 +2291,28 @@ impl ThreadStore for PgStore {
         .collect()
     }
 
+    async fn user_messages(
+        &self,
+        thread: ThreadId,
+        after: i64,
+        limit: u32,
+    ) -> Result<Vec<Event>, StoreError> {
+        // the index `events_thread_kind_seq` (migration 0045) is this statement
+        query(
+            "SELECT seq, at, kind, actor, data FROM events \
+             WHERE thread_id = $1 AND kind = 'user_message' AND seq > $2 ORDER BY seq LIMIT $3",
+        )
+        .bind(thread.0)
+        .bind(after)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(store_err)?
+        .iter()
+        .map(|row| event_from_row(thread, row))
+        .collect()
+    }
+
     async fn messages_since(
         &self,
         owner: &UserId,
@@ -2920,7 +2943,7 @@ mod tests {
             .unwrap();
         let first = &migrator.migrations()[0];
         assert_eq!((first.version(), first.description()), (1, "init"));
-        assert_eq!(migrator.migrations().len(), 44);
+        assert_eq!(migrator.migrations().len(), 45);
     }
 
     /// `orch_watch_arm` and `orch_inbox_park` take one lock for a watch key, in their own text, and
