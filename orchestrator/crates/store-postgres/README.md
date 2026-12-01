@@ -4,6 +4,8 @@ The Postgres implementation of the orchestrator's `ThreadStore` (and its prompt 
 `Wakeup`, `UsageLedger`, `UserToolServerStore` and `PendingAuthorizations` ports (`tokio-postgres` and `deadpool-postgres`, `LISTEN/NOTIFY`,
 embedded migrations). Until sys#382 E1c it was on sqlx 0.9: [What changed with the driver](#what-changed-with-the-driver).
 
+| `0045_events_kind_index.sql` | `CREATE INDEX events_thread_kind_seq ON events (thread_id, kind, seq)`: the shape of `ThreadStore::user_messages`, `latest_events` and the thread's current UI catalog, which read one kind of a thread's events and used to scan the thread and drop the rest (ANR-1701). No table and no column changes; the lock is the build's, and the comment says why it is not `CONCURRENTLY` (a migration runs in a transaction) |
+
 ## Where it sits
 
 An **adapter** of the ports in [`orch-ports`](../ports/README.md), checked by

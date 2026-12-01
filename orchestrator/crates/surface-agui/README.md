@@ -10,6 +10,8 @@ the agent's `AgentCapabilities` document. The binding, with the mapping tables a
 [`docs/api/agui.md`](../../../docs/api/agui.md)
 ([ADR 0012](../../../docs/decisions/0012-ag-ui-user-facing-protocol.md)).
 
+| The projection cache | `snapshots`: one `Projector` per thread, with the `seq` it is folded to, so a send folds only the events after it instead of the whole log (ANR-1701). Read-side and per-process, never authoritative: an entry is used only against the record read in the same request (same `created_at`, same `ThreadMeta`, cached `seq` at or before `last_seq`), the events after it are always read from the log, and a miss, a cold process or a second replica folds the whole log and answers the same. Bounded to 16 threads, least recently used first, and nothing for a log over 20 000 events. **The connect path does not use it yet**: a stream writes its frames from the viewer's cursor and needs the projection *at* the cursor, which is what `Snapshots::fold_until` is for. `tests/snapshot_bench.rs` is the measurement (`#[ignore]`d, CI never runs it) |
+
 ## Where it sits
 
 An adapter over [`orch-app`](../app/README.md)'s `App`, like every inbound surface

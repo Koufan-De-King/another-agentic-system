@@ -3,6 +3,8 @@
 One trait per infrastructure boundary of the orchestrator, plus a conformance
 testkit and in-memory implementations.
 
+| `ThreadStore::user_messages(thread, after, limit) -> Vec<Event>` | the `user_message` events of a thread after `after`, oldest first: the one kind an asked agent is told about the person (`App::person_said`), which would otherwise read the whole log and drop all but a few (ANR-1701). **Provided**: the default pages through `list_events` and keeps the kind, so an implementer that has not written the query keeps compiling and answers the same, slower; every store of this repository overrides it against the `(thread_id, kind, seq)` index (Postgres `0045_events_kind_index.sql`) |
+
 ## Where it sits
 
 The **ports** of the ports-and-adapters split
