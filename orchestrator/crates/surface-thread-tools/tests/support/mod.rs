@@ -6,7 +6,8 @@
 pub mod hostile_logs;
 pub mod wire;
 
-use std::sync::{Arc, Mutex};
+use orch_cell::Cell;
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -585,30 +586,32 @@ pub struct Seen {
 #[derive(Clone)]
 pub struct Probe {
     pub name: &'static str,
-    pub seen: Arc<Mutex<Vec<Seen>>>,
+    pub seen: Arc<Cell<Vec<Seen>>>,
 }
 
 impl Probe {
     pub fn new(name: &'static str) -> Self {
         Probe {
             name,
-            seen: Arc::new(Mutex::new(Vec::new())),
+            seen: Arc::new(Cell::new(Vec::new())),
         }
     }
 
     pub fn seen(&self) -> Vec<Seen> {
-        self.seen.lock().unwrap().clone()
+        self.seen.with(|state| state.clone())
     }
 }
 
 impl ThreadToolProvider for Probe {
     async fn list(&self, ctx: &ToolCtx) -> Vec<Tool> {
-        self.seen.lock().unwrap().push(Seen {
-            what: "list",
-            tool: String::new(),
-            owner: ctx.owner.to_string(),
-            claims: ctx.claims.clone(),
-            meta: ctx.meta.clone(),
+        self.seen.with(|state| {
+            state.push(Seen {
+                what: "list",
+                tool: String::new(),
+                owner: ctx.owner.to_string(),
+                claims: ctx.claims.clone(),
+                meta: ctx.meta.clone(),
+            })
         });
         let schema: JsonObject = json!({"type": "object"}).as_object().unwrap().clone();
         vec![Tool::new(self.name, "a probe", Arc::new(schema))]
@@ -623,12 +626,14 @@ impl ThreadToolProvider for Probe {
         if name != self.name {
             return None;
         }
-        self.seen.lock().unwrap().push(Seen {
-            what: "call",
-            tool: name.to_owned(),
-            owner: ctx.owner.to_string(),
-            claims: ctx.claims.clone(),
-            meta: ctx.meta.clone(),
+        self.seen.with(|state| {
+            state.push(Seen {
+                what: "call",
+                tool: name.to_owned(),
+                owner: ctx.owner.to_string(),
+                claims: ctx.claims.clone(),
+                meta: ctx.meta.clone(),
+            })
         });
         Some(Ok(CallToolResult::structured(json!({
             "by": self.name,

@@ -1,0 +1,15 @@
+# The provisioner's pod identity and CA bundles on (ANR-810), for deploy/chart/tests/render-check.sh: layered over
+# provisioner.values.yaml. The pod runs as the service account `orchestrator` (OpenBao's role binds aas-orchestrator/orchestrator),
+# mounts one projected token for OpenBao's audience, and mounts the two CA bundles at the paths the configuration names.
+orchestrator:
+  provisioner:
+    credentials:
+      caFile: /etc/orchestrator-ca/openbao/ca.crt
+      serverCaFile: /etc/orchestrator-ca/platform/ca.crt
+    caBundles:
+      - configMap: another-ca-bundle
+        key: openbao-ca.crt
+        path: /etc/orchestrator-ca/openbao/ca.crt
+      - secret: platform-listener-ca
+        key: ca.crt
+        path: /etc/orchestrator-ca/platform/ca.crt

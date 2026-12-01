@@ -9,9 +9,10 @@
 //! what the route asked of the store, so "it did not read the file" is a count and not a hope.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -77,7 +78,7 @@ struct Counts {
 struct Spy {
     inner: MemoryArtifacts,
     counts: Arc<Counts>,
-    fail: Arc<Mutex<Fail>>,
+    fail: Arc<Cell<Fail>>,
 }
 
 impl Spy {
@@ -85,12 +86,12 @@ impl Spy {
         Spy {
             inner: MemoryArtifacts::presigning(),
             counts: Arc::default(),
-            fail: Arc::new(Mutex::new(Fail::Never)),
+            fail: Arc::new(Cell::new(Fail::Never)),
         }
     }
 
     fn failing(&self, fail: Fail) {
-        *self.fail.lock().unwrap() = fail;
+        self.fail.with(|state| *state = fail);
     }
 }
 
@@ -144,7 +145,7 @@ impl ArtifactStore for Spy {
         ttl: Duration,
     ) -> Result<PresignedGet, ArtifactError> {
         self.counts.presign_get.fetch_add(1, Ordering::SeqCst);
-        let fail = *self.fail.lock().unwrap();
+        let fail = self.fail.get();
         match fail {
             Fail::Never | Fail::Head(_) => self.inner.presign_get(key, overrides, ttl).await,
             Fail::Unavailable => Err(ArtifactError::unavailable("the signer is down")),
@@ -155,7 +156,7 @@ impl ArtifactStore for Spy {
 
     async fn head(&self, key: &ArtifactKey) -> Result<Option<ArtifactHead>, ArtifactError> {
         self.counts.head.fetch_add(1, Ordering::SeqCst);
-        let fail = *self.fail.lock().unwrap();
+        let fail = self.fail.get();
         let Fail::Head(how) = fail else {
             return self.inner.head(key).await;
         };
@@ -738,7 +739,7 @@ async fn streaming_is_what_a_deployment_gets_unless_it_asks_and_what_a_store_tha
     let plain = Spy {
         inner: MemoryArtifacts::new(),
         counts: Arc::default(),
-        fail: Arc::new(Mutex::new(Fail::Never)),
+        fail: Arc::new(Cell::new(Fail::Never)),
     };
     let h = Harness::over(plain, redirect(300), true).await;
     let thread = h.thread(ALICE).await;

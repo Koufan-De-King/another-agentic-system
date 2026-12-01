@@ -2,7 +2,8 @@
 //! the logs of the process: another test's callsite caches would otherwise decide what is recorded.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
-use std::sync::{Arc, Mutex};
+use orch_cell::Cell;
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -33,11 +34,11 @@ type Stack = PortSet<
 >;
 
 #[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
+struct Captured(Arc<Cell<Vec<u8>>>);
 
 impl std::io::Write for Captured {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0.with(|state| state.extend_from_slice(buf));
         Ok(buf.len())
     }
 
@@ -209,7 +210,7 @@ async fn nothing_of_a_query_is_in_any_log_line() {
     assert_eq!(down["code"], "search_unavailable");
     server.abort();
 
-    let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let log = String::from_utf8(captured.0.with(|state| state.clone())).unwrap();
     assert!(
         log.contains("/api/search/threads"),
         "the request is logged, without its body:\n{log}"

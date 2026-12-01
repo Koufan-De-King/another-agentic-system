@@ -28,8 +28,8 @@
 //! A deployment of several processes accepts a proof once per process within that window; the
 //! chart runs one (ADR 0054, decision 6).
 
+use orch_cell::Cell;
 use std::collections::{HashSet, VecDeque};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -152,7 +152,7 @@ pub(crate) struct Dpop {
     future_skew: i64,
     keep: Duration,
     capacity: usize,
-    seen: Mutex<Seen>,
+    seen: Cell<Seen>,
 }
 
 impl std::fmt::Debug for Dpop {
@@ -265,7 +265,7 @@ impl Dpop {
             // `jti` is remembered that long.
             keep: cfg.max_age + cfg.future_skew,
             capacity: cfg.replay_capacity,
-            seen: Mutex::new(Seen::default()),
+            seen: Cell::new(Seen::default()),
         })
     }
 
@@ -361,18 +361,16 @@ impl Dpop {
     /// # Errors
     /// A refusal for a proof that was seen; `Unavailable` when there is no room to remember one.
     pub(crate) fn admit(&self, proven: &Proven, now: Instant) -> Result<(), AuthError> {
-        // No lock is held across an await, and a poisoned lock holds a cache that is still a set.
-        let mut seen = self
-            .seen
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match seen.admit(proven.replay_key.clone(), now, self.keep, self.capacity) {
-            Admit::Fresh => Ok(()),
-            Admit::Replayed => Err(refused("the proof was already used (jti)")),
-            Admit::Full => Err(AuthError::unavailable(
-                "too many DPoP proofs are being tracked",
-            )),
-        }
+        // Nothing is awaited in the cell.
+        self.seen.with(|seen| {
+            match seen.admit(proven.replay_key.clone(), now, self.keep, self.capacity) {
+                Admit::Fresh => Ok(()),
+                Admit::Replayed => Err(refused("the proof was already used (jti)")),
+                Admit::Full => Err(AuthError::unavailable(
+                    "too many DPoP proofs are being tracked",
+                )),
+            }
+        })
     }
 }
 

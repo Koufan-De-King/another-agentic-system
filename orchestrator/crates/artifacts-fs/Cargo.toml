@@ -22,6 +22,7 @@ tokio-util = { workspace = true, features = ["io"] }
 uuid.workspace = true
 
 [dev-dependencies]
+orch-cell.workspace = true
 jiff.workspace = true
 orch-ports = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true

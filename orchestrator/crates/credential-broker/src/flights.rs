@@ -11,8 +11,9 @@
 //!   server again. Without it a refresh that fails (or hangs until its timeout) is repeated by every
 //!   caller in turn, which is a request per caller to a server that is failing already.
 
+use orch_cell::Cell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 
 use orch_core::UserId;
 use orch_ports::{CredentialError, EgressRefusal, UserToolServerId};
@@ -120,8 +121,8 @@ pub(crate) enum Joined {
 /// for it (the tables hold weak references), so the tables do not grow with the people seen.
 #[derive(Debug, Default)]
 pub(crate) struct Flights {
-    table: Mutex<HashMap<Key, Weak<tokio::sync::Mutex<()>>>>,
-    refreshes: Mutex<HashMap<Key, Weak<watch::Sender<Outcome>>>>,
+    table: Cell<HashMap<Key, Weak<tokio::sync::Mutex<()>>>>,
+    refreshes: Cell<HashMap<Key, Weak<watch::Sender<Outcome>>>>,
 }
 
 impl Flights {
@@ -132,51 +133,46 @@ impl Flights {
         server: &UserToolServerId,
     ) -> OwnedMutexGuard<()> {
         let lock = {
-            // A panic while the table was held left a map that is still whole.
-            let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
-            if table.len() >= PRUNE_AT {
-                table.retain(|_, lock| lock.strong_count() > 0);
-            }
-            let key = (owner.clone(), server.clone());
-            match table.get(&key).and_then(Weak::upgrade) {
-                Some(lock) => lock,
-                None => {
-                    let lock = Arc::new(tokio::sync::Mutex::new(()));
-                    table.insert(key, Arc::downgrade(&lock));
-                    lock
+            self.table.with(|table| {
+                if table.len() >= PRUNE_AT {
+                    table.retain(|_, lock| lock.strong_count() > 0);
                 }
-            }
+                let key = (owner.clone(), server.clone());
+                match table.get(&key).and_then(Weak::upgrade) {
+                    Some(lock) => lock,
+                    None => {
+                        let lock = Arc::new(tokio::sync::Mutex::new(()));
+                        table.insert(key, Arc::downgrade(&lock));
+                        lock
+                    }
+                }
+            })
         };
         lock.lock_owned().await
     }
 
     /// Leads the refresh of the key, or follows the one that is running.
     pub(crate) fn join(&self, owner: &UserId, server: &UserToolServerId) -> Joined {
-        let mut table = self
-            .refreshes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if table.len() >= PRUNE_AT {
-            table.retain(|_, sender| sender.strong_count() > 0);
-        }
-        let key = (owner.clone(), server.clone());
-        if let Some(sender) = table.get(&key).and_then(Weak::upgrade) {
-            return Joined::Follow(Follow {
-                receiver: sender.subscribe(),
-            });
-        }
-        let (sender, _) = watch::channel(None);
-        let sender = Arc::new(sender);
-        table.insert(key, Arc::downgrade(&sender));
-        Joined::Lead(Lead { sender })
+        self.refreshes.with(|table| {
+            if table.len() >= PRUNE_AT {
+                table.retain(|_, sender| sender.strong_count() > 0);
+            }
+            let key = (owner.clone(), server.clone());
+            if let Some(sender) = table.get(&key).and_then(Weak::upgrade) {
+                return Joined::Follow(Follow {
+                    receiver: sender.subscribe(),
+                });
+            }
+            let (sender, _) = watch::channel(None);
+            let sender = Arc::new(sender);
+            table.insert(key, Arc::downgrade(&sender));
+            Joined::Lead(Lead { sender })
+        })
     }
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.table
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        self.table.with(|state| state.len())
     }
 }
 

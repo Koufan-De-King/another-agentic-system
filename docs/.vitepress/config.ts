@@ -99,6 +99,7 @@ const sidebar = [
     text: "Overview",
     items: [
       page("vision", "Vision"),
+      page("reference/status", "Status"),
       page("mvp", "MVP and build order"),
       page("lessons-from-agent-canvas", "Lessons as requirements"),
       page("open-questions", "Open questions"),

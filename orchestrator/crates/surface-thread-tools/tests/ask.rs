@@ -6,7 +6,8 @@
 
 mod support;
 
-use std::sync::{Arc, Mutex};
+use orch_cell::Cell;
+use std::sync::Arc;
 use std::time::Duration;
 
 use orch_app::{AppConfig, AskCall};
@@ -63,7 +64,7 @@ fn alice() -> UserId {
 /// What a progress-recording client saw.
 #[derive(Clone, Default)]
 struct Progress {
-    seen: Arc<Mutex<Vec<String>>>,
+    seen: Arc<Cell<Vec<String>>>,
 }
 
 impl ClientHandler for Progress {
@@ -73,15 +74,13 @@ impl ClientHandler for Progress {
         _context: NotificationContext<RoleClient>,
     ) {
         self.seen
-            .lock()
-            .unwrap()
-            .push(params.message.unwrap_or_default());
+            .with(|state| state.push(params.message.unwrap_or_default()));
     }
 }
 
 impl Progress {
     fn all(&self) -> Vec<String> {
-        self.seen.lock().unwrap().clone()
+        self.seen.with(|state| state.clone())
     }
 }
 

@@ -1,5 +1,6 @@
+use orch_cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use futures::StreamExt;
 use orch_core::{
@@ -188,7 +189,7 @@ struct State {
     fail_sends: VecDeque<AgentError>,
     fail_cancels: VecDeque<AgentError>,
     /// Runs once, inside the next send, before the message is answered ([`ScriptedAgent::on_next_send`]).
-    on_send: Option<Box<dyn FnOnce() + Send>>,
+    on_send: Option<Box<dyn FnOnce() + Send + Sync>>,
     no_resubscribe: bool,
     /// Agents that are redeployed with tiers right after their card is next read
     /// ([`ScriptedAgent::redeploy_with_tiers_after_next_card_read`]).
@@ -253,7 +254,7 @@ struct SessionRec {
 }
 
 struct Shared {
-    state: Mutex<State>,
+    state: Cell<State>,
     /// Wakes stream followers and drivers on any change.
     changed: Notify,
     /// Permit-style gate for "gate" and "drop" scripts.
@@ -359,7 +360,7 @@ impl ScriptedAgent {
     pub fn new() -> Self {
         ScriptedAgent {
             shared: Arc::new(Shared {
-                state: Mutex::new(State::default()),
+                state: Cell::new(State::default()),
                 changed: Notify::new(),
                 gate: Notify::new(),
                 card_gate: Notify::new(),
@@ -369,88 +370,98 @@ impl ScriptedAgent {
 
     /// Makes `agent`'s card advertise the release-channels extension.
     pub fn with_releases(self, agent: &str, releases: Releases) -> Self {
-        self.state().cards.insert(
-            AgentId::new(agent),
-            AgentCardInfo {
-                name: Some("Scripted agent".to_owned()),
-                description: Some("scripted agent with releases".to_owned()),
-                version: Some("1.0.0".to_owned()),
-                releases: Some(releases),
-                ui: None,
-                extensions: BTreeSet::new(),
-                access_tier: TierListing::Absent,
-                locale: LocaleListing::Absent,
-                pick: PickListings::default(),
-                commands: CommandsListing::Absent,
-                child_sessions: None,
-                trusted_components: None,
-                build: std::collections::BTreeMap::new(),
-            },
-        );
+        self.shared.state.with(|state| {
+            state.cards.insert(
+                AgentId::new(agent),
+                AgentCardInfo {
+                    name: Some("Scripted agent".to_owned()),
+                    description: Some("scripted agent with releases".to_owned()),
+                    version: Some("1.0.0".to_owned()),
+                    releases: Some(releases),
+                    ui: None,
+                    extensions: BTreeSet::new(),
+                    access_tier: TierListing::Absent,
+                    locale: LocaleListing::Absent,
+                    pick: PickListings::default(),
+                    commands: CommandsListing::Absent,
+                    child_sessions: None,
+                    trusted_components: None,
+                    build: std::collections::BTreeMap::new(),
+                },
+            )
+        });
         self
     }
 
     /// Makes `agent`'s card advertise the A2UI extension in these versions (an empty list
     /// removes the advertisement). Takes effect on the next read: nothing is cached.
     pub fn set_ui(&self, agent: &str, versions: &[UiVersion]) {
-        let mut st = self.state();
-        let card = st
-            .cards
-            .entry(AgentId::new(agent))
-            .or_insert_with(default_card);
-        card.ui = (!versions.is_empty()).then(|| UiSupport {
-            versions: versions.to_vec(),
-            accepts_inline_catalogs: false,
-        });
+        self.shared.state.with(|st| {
+            let card = st
+                .cards
+                .entry(AgentId::new(agent))
+                .or_insert_with(default_card);
+            card.ui = (!versions.is_empty()).then(|| UiSupport {
+                versions: versions.to_vec(),
+                accepts_inline_catalogs: false,
+            });
+        })
     }
 
     /// Makes the agent take the files of a message, each by a link `links` makes when the message
     /// is sent, as the A2A adapter does. Without it a message that has a file is not sent
     /// ([`AgentError::NotSent`]).
     pub fn set_attachment_links(&self, links: Arc<dyn AttachmentLinks>) {
-        self.state().attachment_links = Some(links);
+        self.shared
+            .state
+            .with(|state| state.attachment_links = Some(links));
     }
 
     /// The files the agent got with the message `message_id`, in order.
     pub fn files_received(&self, message_id: &str) -> Vec<ReceivedFile> {
-        self.state()
-            .files_received
-            .get(message_id)
-            .cloned()
-            .unwrap_or_default()
+        self.shared.state.with(|state| {
+            state
+                .files_received
+                .get(message_id)
+                .cloned()
+                .unwrap_or_default()
+        })
     }
 
     /// Makes `agent`'s card list these extensions of the orchestrator's own (an empty list
     /// removes them). Takes effect on the next read: nothing is cached.
     pub fn set_extensions(&self, agent: &str, extensions: &[KnownExtension]) {
-        let mut st = self.state();
-        let card = st
-            .cards
-            .entry(AgentId::new(agent))
-            .or_insert_with(default_card);
-        card.extensions = extensions.iter().copied().collect();
+        self.shared.state.with(|st| {
+            let card = st
+                .cards
+                .entry(AgentId::new(agent))
+                .or_insert_with(default_card);
+            card.extensions = extensions.iter().copied().collect();
+        })
     }
 
     /// Makes `agent`'s card list `access-tier/v1` with this offer (`None` removes it). Takes effect
     /// on the next read: nothing is cached.
     pub fn set_access_tier(&self, agent: &str, offer: Option<TierOffer>) {
-        let mut st = self.state();
-        let card = st
-            .cards
-            .entry(AgentId::new(agent))
-            .or_insert_with(default_card);
-        card.access_tier = offer.map_or(TierListing::Absent, TierListing::Offered);
+        self.shared.state.with(|st| {
+            let card = st
+                .cards
+                .entry(AgentId::new(agent))
+                .or_insert_with(default_card);
+            card.access_tier = offer.map_or(TierListing::Absent, TierListing::Offered);
+        })
     }
 
     /// Makes `agent`'s card list `locale/v1` with this offer (`None` removes it). Takes effect on
     /// the next read: nothing is cached.
     pub fn set_locale(&self, agent: &str, offer: Option<LocaleOffer>) {
-        let mut st = self.state();
-        let card = st
-            .cards
-            .entry(AgentId::new(agent))
-            .or_insert_with(default_card);
-        card.locale = offer.map_or(LocaleListing::Absent, LocaleListing::Offered);
+        self.shared.state.with(|st| {
+            let card = st
+                .cards
+                .entry(AgentId::new(agent))
+                .or_insert_with(default_card);
+            card.locale = offer.map_or(LocaleListing::Absent, LocaleListing::Offered);
+        })
     }
 
     /// Makes `agent`'s card list `model-pick/v1` with these choices (`None` removes it) and
@@ -461,37 +472,40 @@ impl ScriptedAgent {
         models: Option<orch_core::ModelPickOffer>,
         efforts: Option<orch_core::EffortOffer>,
     ) {
-        let mut st = self.state();
-        let card = st
-            .cards
-            .entry(AgentId::new(agent))
-            .or_insert_with(default_card);
-        card.pick = PickListings {
-            model: models.map_or(orch_core::Listing::Absent, orch_core::Listing::Offered),
-            effort: efforts.map_or(orch_core::Listing::Absent, orch_core::Listing::Offered),
-        };
+        self.shared.state.with(|st| {
+            let card = st
+                .cards
+                .entry(AgentId::new(agent))
+                .or_insert_with(default_card);
+            card.pick = PickListings {
+                model: models.map_or(orch_core::Listing::Absent, orch_core::Listing::Offered),
+                effort: efforts.map_or(orch_core::Listing::Absent, orch_core::Listing::Offered),
+            };
+        })
     }
 
     /// Makes `agent`'s card list `locale/v1` with a `locale` member that is not a tag. Takes
     /// effect on the next read.
     pub fn set_locale_malformed(&self, agent: &str) {
-        let mut st = self.state();
-        let card = st
-            .cards
-            .entry(AgentId::new(agent))
-            .or_insert_with(default_card);
-        card.locale = LocaleListing::Malformed;
+        self.shared.state.with(|st| {
+            let card = st
+                .cards
+                .entry(AgentId::new(agent))
+                .or_insert_with(default_card);
+            card.locale = LocaleListing::Malformed;
+        })
     }
 
     /// Makes `agent`'s card list `access-tier/v1` with `params` that cannot be read. Takes effect
     /// on the next read.
     pub fn set_access_tier_malformed(&self, agent: &str) {
-        let mut st = self.state();
-        let card = st
-            .cards
-            .entry(AgentId::new(agent))
-            .or_insert_with(default_card);
-        card.access_tier = TierListing::Malformed;
+        self.shared.state.with(|st| {
+            let card = st
+                .cards
+                .entry(AgentId::new(agent))
+                .or_insert_with(default_card);
+            card.access_tier = TierListing::Malformed;
+        })
     }
 
     /// Makes `agent`'s card list `child-sessions/v1` with this offer (`None` removes it). Takes
@@ -500,88 +514,100 @@ impl ScriptedAgent {
     /// agent that offers sessions does (ADR 0072): the session `s-<message id>` of a start, and the
     /// round `n + 1` of a context that holds `n` rounds.
     pub fn set_child_sessions(&self, agent: &str, offer: Option<ChildSessionsOffer>) {
-        let mut st = self.state();
-        let card = st
-            .cards
-            .entry(AgentId::new(agent))
-            .or_insert_with(default_card);
-        card.child_sessions = offer;
+        self.shared.state.with(|st| {
+            let card = st
+                .cards
+                .entry(AgentId::new(agent))
+                .or_insert_with(default_card);
+            card.child_sessions = offer;
+        })
     }
 
     /// Makes `agent`'s card list `commands/v1` with this offer (`None` removes it). Takes effect on
     /// the next read: nothing is cached.
     pub fn set_commands(&self, agent: &str, offer: Option<CommandsOffer>) {
-        let mut st = self.state();
-        let card = st
-            .cards
-            .entry(AgentId::new(agent))
-            .or_insert_with(default_card);
-        card.commands = offer.map_or(CommandsListing::Absent, CommandsListing::Offered);
+        self.shared.state.with(|st| {
+            let card = st
+                .cards
+                .entry(AgentId::new(agent))
+                .or_insert_with(default_card);
+            card.commands = offer.map_or(CommandsListing::Absent, CommandsListing::Offered);
+        })
     }
 
     /// Makes `agent`'s card list `commands/v1` with `params` that cannot be read. Takes effect on
     /// the next read.
     pub fn set_commands_malformed(&self, agent: &str) {
-        let mut st = self.state();
-        let card = st
-            .cards
-            .entry(AgentId::new(agent))
-            .or_insert_with(default_card);
-        card.commands = CommandsListing::Malformed;
+        self.shared.state.with(|st| {
+            let card = st
+                .cards
+                .entry(AgentId::new(agent))
+                .or_insert_with(default_card);
+            card.commands = CommandsListing::Malformed;
+        })
     }
 
     /// Makes reading `agent`'s card fail.
     pub fn set_card_down(&self, agent: &str, down: bool) {
-        let mut st = self.state();
-        if down {
-            st.cards_down.insert(AgentId::new(agent));
-        } else {
-            st.cards_down.remove(&AgentId::new(agent));
-        }
+        self.shared.state.with(|st| {
+            if down {
+                st.cards_down.insert(AgentId::new(agent));
+            } else {
+                st.cards_down.remove(&AgentId::new(agent));
+            }
+        })
     }
 
     /// Makes the whole agent unreachable, as if nothing listened at its address: reading its
     /// card, sending, resubscribing, polling, cancelling and searching all fail with
     /// `Unreachable`. (`set_card_down` only affects the card.)
     pub fn set_unreachable(&self, agent: &str) {
-        self.state().unreachable.insert(AgentId::new(agent));
+        self.shared
+            .state
+            .with(|state| state.unreachable.insert(AgentId::new(agent)));
     }
 
     /// The next `n` sends fail with what `error` builds (an `AgentError` is not `Clone`).
     pub fn fail_next_sends(&self, n: usize, error: impl Fn() -> AgentError) {
-        let mut st = self.state();
-        for _ in 0..n {
-            st.fail_sends.push_back(error());
-        }
+        self.shared.state.with(|st| {
+            for _ in 0..n {
+                st.fail_sends.push_back(error());
+            }
+        })
     }
 
     /// Runs `hook` once, inside the next send, after the call is recorded and before the task
     /// exists: whatever the test changes in it (a registry entry, say) is changed before the
     /// delegation's caller can see a task. The hook must not call this agent: it runs under its lock.
-    pub fn on_next_send(&self, hook: impl FnOnce() + Send + 'static) {
-        self.state().on_send = Some(Box::new(hook));
+    pub fn on_next_send(&self, hook: impl FnOnce() + Send + Sync + 'static) {
+        self.shared
+            .state
+            .with(|state| state.on_send = Some(Box::new(hook)));
     }
 
     /// The next `n` cancels of a task (`CancelTask`) fail with what `error` builds, after the call
     /// is recorded and before the task is touched: it is still running when the call is made again.
     pub fn fail_next_cancels(&self, n: usize, error: impl Fn() -> AgentError) {
-        let mut st = self.state();
-        for _ in 0..n {
-            st.fail_cancels.push_back(error());
-        }
+        self.shared.state.with(|st| {
+            for _ in 0..n {
+                st.fail_cancels.push_back(error());
+            }
+        })
     }
 
     /// What the `files` script sends: these updates, in order, between `working` and `completed`
     /// (each under the key `a2a:<task>:artifact:file:<position>`, so a replay is a duplicate).
     pub fn set_files(&self, updates: Vec<AgentUpdate>) {
-        self.state().files = updates;
+        self.shared.state.with(|state| state.files = updates);
     }
 
     /// With `true`, the stream of a message that continues a task begins with a snapshot of the task
     /// as it stands (an `input-required` task says `input-required` first), as a real agent's does;
     /// by default it begins with what the task says next.
     pub fn set_snapshot_on_continue(&self, on: bool) {
-        self.state().snapshot_on_continue = on;
+        self.shared
+            .state
+            .with(|state| state.snapshot_on_continue = on);
     }
 
     /// With `true`, the answer to a steer says the running task's sessions (`child-sessions/v1`, ADR
@@ -589,20 +615,22 @@ impl ScriptedAgent {
     /// event of an agent whose card offers sessions (adam-rs: the `Task` frame of a root task carries
     /// its `sessions` object, `[]` included). By default the answer is the state alone.
     pub fn set_steer_lists_sessions(&self, on: bool) {
-        self.state().steer_lists_sessions = on;
+        self.shared
+            .state
+            .with(|state| state.steer_lists_sessions = on);
     }
 
     /// Makes the report of the round a person's start or close is answered with wrong in the way
     /// `fault` says (`None`: right again).
     pub fn fault_session_answers(&self, fault: Option<AnswerFault>) {
-        self.state().answer_fault = fault;
+        self.shared.state.with(|state| state.answer_fault = fault);
     }
 
     /// With `true`, the task a message that names a context starts says it belongs to another
     /// context (`ctx-foreign`), as an agent that mixes its conversations up would: a client that
     /// binds a thread to one context must not take it (ADR 0072).
     pub fn answer_from_another_context(&self, on: bool) {
-        self.state().foreign_context = on;
+        self.shared.state.with(|state| state.foreign_context = on);
     }
 
     /// With `true`, a message that names a context this agent did not assign (a first message that
@@ -611,37 +639,45 @@ impl ScriptedAgent {
     /// named context is taken as it is. Either way a message with no context starts a conversation
     /// and the agent assigns it (`ctx-1`, `ctx-2`, ...), which every envelope of its task carries.
     pub fn reject_unknown_contexts(&self, on: bool) {
-        self.state().strict_contexts = on;
+        self.shared.state.with(|state| state.strict_contexts = on);
     }
 
     /// Makes `agent` play the verifier: whatever it is sent, it answers as `script` says.
     pub fn set_verifier(&self, agent: &str, script: VerdictScript) {
-        self.state().verifiers.insert(AgentId::new(agent), script);
+        self.shared
+            .state
+            .with(|state| state.verifiers.insert(AgentId::new(agent), script));
     }
 
     /// The next `n` lookups by message id (`find_task_by_message`) fail as `Unreachable`; with
     /// `usize::MAX` every one does. A lookup that fails says nothing about the message.
     pub fn fail_next_finds(&self, n: usize) {
-        self.state().find_failures = n;
+        self.shared.state.with(|state| state.find_failures = n);
     }
 
     /// `false` makes `resubscribe` answer `Unsupported`, forcing the `get_task` polling path.
     pub fn set_resubscribe_supported(&self, supported: bool) {
-        self.state().no_resubscribe = !supported;
+        self.shared
+            .state
+            .with(|state| state.no_resubscribe = !supported);
     }
 
     /// Makes `agent` list `offer` under `access-tier/v1` from **right after** its card is next read:
     /// the read that decides what a message is sent under sees the card as it was, and the adapter's
     /// own read for the send sees it redeployed (the window `SendRequest::tier_cap` closes).
     pub fn redeploy_with_tiers_after_next_card_read(&self, agent: &str, offer: TierOffer) {
-        self.state().redeploys.insert(AgentId::new(agent), offer);
+        self.shared
+            .state
+            .with(|state| state.redeploys.insert(AgentId::new(agent), offer));
     }
 
     /// Makes the next read of `agent`'s card return its answer only after
     /// [`ScriptedAgent::release_card_read`]: the sender is held, with the card in hand, while the
     /// test changes the world (the person stops the job, say).
     pub fn hold_next_card_read(&self, agent: &str) {
-        self.state().held_card_reads.insert(AgentId::new(agent));
+        self.shared
+            .state
+            .with(|state| state.held_card_reads.insert(AgentId::new(agent)));
     }
 
     /// Lets the held card read answer (a permit is kept if none waits yet).
@@ -656,7 +692,7 @@ impl ScriptedAgent {
 
     /// Every call so far.
     pub fn calls(&self) -> Vec<Call> {
-        self.state().calls.clone()
+        self.shared.state.with(|state| state.calls.clone())
     }
 
     /// The `send_stream` calls so far.
@@ -665,13 +701,6 @@ impl ScriptedAgent {
             .into_iter()
             .filter(|c| matches!(c, Call::Send(_)))
             .collect()
-    }
-
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.shared
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -698,10 +727,6 @@ fn status_key(task: &str, state: AgentTaskState) -> IdemKey {
 }
 
 impl Shared {
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn push(
         &self,
         task: &str,
@@ -710,10 +735,9 @@ impl Shared {
         key: IdemKey,
         update: Option<AgentUpdate>,
     ) {
-        {
-            let mut st = self.state();
+        let pushed = self.state.with(|st| {
             let Some(rec) = st.tasks.get_mut(task) else {
-                return;
+                return false;
             };
             if let Some(s) = state {
                 rec.state = s;
@@ -729,18 +753,20 @@ impl Shared {
                 live: None,
             };
             rec.log.push(env);
+            true
+        });
+        if pushed {
+            self.changed.notify_waiters();
         }
-        self.changed.notify_waiters();
     }
 
     /// A piece of a reply being written: an envelope with no update, never applied. Like a real
     /// agent's chunk it is on the stream and not in a poll.
     fn push_live(&self, task: &str, chunk: LiveChunk) {
         let key = IdemKey::Turn(format!("{task}:live:{}:{}", chunk.message_id, chunk.offset));
-        {
-            let mut st = self.state();
+        let pushed = self.state.with(|st| {
             let Some(rec) = st.tasks.get_mut(task) else {
-                return;
+                return false;
             };
             rec.log.push(AgentEnvelope {
                 task_id: task.to_owned(),
@@ -751,8 +777,11 @@ impl Shared {
                 update: None,
                 live: Some(chunk),
             });
+            true
+        });
+        if pushed {
+            self.changed.notify_waiters();
         }
-        self.changed.notify_waiters();
     }
 
     /// The pieces `range` of [`STREAM_PIECES`] of the stream `id`, a pause after each.
@@ -800,7 +829,10 @@ impl Shared {
 
     fn push_status(&self, task: &str, state: AgentTaskState, detail: Option<&str>) {
         let tier = (state == AgentTaskState::Working)
-            .then(|| self.state().tasks.get(task).and_then(|t| t.tier))
+            .then(|| {
+                self.state
+                    .with(|state| state.tasks.get(task).and_then(|t| t.tier))
+            })
             .flatten();
         self.push(
             task,
@@ -832,7 +864,9 @@ impl Shared {
 
     /// A step of the task's work, with ids made unique to the thread by the task id.
     fn push_step(&self, task: &str, step: ScriptedStep) {
-        let n = self.state().tasks.get(task).map_or(0, |t| t.log.len());
+        let n = self
+            .state
+            .with(|state| state.tasks.get(task).map_or(0, |t| t.log.len()));
         let id = format!("{task}/{}", step.id);
         self.push(
             task,
@@ -854,7 +888,9 @@ impl Shared {
     }
 
     fn push_ui(&self, task: &str, surface: &str, operations: Vec<serde_json::Value>) {
-        let n = self.state().tasks.get(task).map_or(0, |t| t.log.len());
+        let n = self
+            .state
+            .with(|state| state.tasks.get(task).map_or(0, |t| t.log.len()));
         self.push(
             task,
             None,
@@ -867,7 +903,9 @@ impl Shared {
     /// A trusted component an agent asks the client to draw (`trusted-components/v1`, ADR 0083):
     /// the adapter maps it from a message's metadata, and the `trusted` script sends it.
     fn push_trusted(&self, task: &str, request: TrustedRequestData) {
-        let n = self.state().tasks.get(task).map_or(0, |t| t.log.len());
+        let n = self
+            .state
+            .with(|state| state.tasks.get(task).map_or(0, |t| t.log.len()));
         self.push(
             task,
             None,
@@ -883,7 +921,9 @@ impl Shared {
             let notified = self.changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            let done = self.state().tasks.get(task).is_none_or(&f);
+            let done = self
+                .state
+                .with(|state| state.tasks.get(task).is_none_or(&f));
             if done {
                 return;
             }
@@ -907,10 +947,8 @@ impl Shared {
                     tokio::pin!(notified);
                     notified.as_mut().enable();
                     let next = shared
-                        .state()
-                        .tasks
-                        .get(&task)
-                        .and_then(|t| t.log.get(idx).cloned());
+                        .state
+                        .with(|state| state.tasks.get(&task).and_then(|t| t.log.get(idx).cloned()));
                     match next {
                         Some(env) => {
                             let ends = env.task_state.is_some_and(AgentTaskState::ends_turn);
@@ -1357,7 +1395,7 @@ async fn drive(shared: Arc<Shared>, task: String, text: String, resumed: bool) {
             shared.push_status(&task, Completed, None);
         }
         "files" => {
-            let updates = shared.state().files.clone();
+            let updates = shared.state.with(|state| state.files.clone());
             for (n, update) in updates.into_iter().enumerate() {
                 shared.push(
                     &task,
@@ -1418,29 +1456,31 @@ async fn sessions(shared: &Arc<Shared>, task: &str, text: &str) {
     let (keep, gate) = (options.contains(&"keep"), options.contains(&"gate"));
     let session = format!("{task}-s1");
     let round = format!("{task}-r1");
-    let parent_context = shared
-        .state()
-        .tasks
-        .get(task)
-        .map(|t| t.context_id.clone())
-        .unwrap_or_default();
+    let parent_context = shared.state.with(|state| {
+        state
+            .tasks
+            .get(task)
+            .map(|t| t.context_id.clone())
+            .unwrap_or_default()
+    });
     let child_context = format!("{parent_context}/s/{session}");
     {
-        let mut st = shared.state();
-        st.contexts.insert(child_context.clone());
-        st.tasks.insert(
-            round.clone(),
-            TaskRec {
-                context_id: child_context.clone(),
-                state: Working,
-                detail: None,
-                revision: None,
-                tier: None,
-                log: Vec::new(),
-                message_ids: Vec::new(),
-                of_session: true,
-            },
-        );
+        shared.state.with(|st| {
+            st.contexts.insert(child_context.clone());
+            st.tasks.insert(
+                round.clone(),
+                TaskRec {
+                    context_id: child_context.clone(),
+                    state: Working,
+                    detail: None,
+                    revision: None,
+                    tier: None,
+                    log: Vec::new(),
+                    message_ids: Vec::new(),
+                    of_session: true,
+                },
+            );
+        })
     }
     let over = if keep {
         SessionState::Idle
@@ -1605,31 +1645,33 @@ fn session_report(
 }
 
 fn parent_context(shared: &Shared, task: &str) -> String {
-    shared
-        .state()
-        .tasks
-        .get(task)
-        .map(|t| t.context_id.clone())
-        .unwrap_or_default()
+    shared.state.with(|state| {
+        state
+            .tasks
+            .get(task)
+            .map(|t| t.context_id.clone())
+            .unwrap_or_default()
+    })
 }
 
 /// Makes a round task of a session, working, in the child's context.
 fn add_round(shared: &Shared, round: &str, context: &str) {
-    let mut st = shared.state();
-    st.contexts.insert(context.to_owned());
-    st.tasks.insert(
-        round.to_owned(),
-        TaskRec {
-            context_id: context.to_owned(),
-            state: AgentTaskState::Working,
-            detail: None,
-            revision: None,
-            tier: None,
-            log: Vec::new(),
-            message_ids: Vec::new(),
-            of_session: true,
-        },
-    );
+    shared.state.with(|st| {
+        st.contexts.insert(context.to_owned());
+        st.tasks.insert(
+            round.to_owned(),
+            TaskRec {
+                context_id: context.to_owned(),
+                state: AgentTaskState::Working,
+                detail: None,
+                revision: None,
+                tier: None,
+                log: Vec::new(),
+                message_ids: Vec::new(),
+                of_session: true,
+            },
+        );
+    })
 }
 
 fn list_sessions(shared: &Shared, task: &str, n: u32, reports: Vec<orch_core::SessionReport>) {
@@ -1743,7 +1785,9 @@ fn sessions_foreign(shared: &Arc<Shared>, task: &str) {
     let session = format!("{task}-s1");
     // the round is the parent's own task: another context than the session's
     let context = format!("{}/s/{session}", parent_context(shared, task));
-    shared.state().contexts.insert(context.clone());
+    shared
+        .state
+        .with(|state| state.contexts.insert(context.clone()));
     shared.push_artifact(task, "secret", "the parent's own".to_owned());
     list_sessions(
         shared,
@@ -1763,8 +1807,7 @@ fn sessions_foreign(shared: &Arc<Shared>, task: &str) {
 
 impl AgentClient for ScriptedAgent {
     async fn read_card(&self, ep: &AgentEndpoint) -> Result<AgentCardInfo, AgentError> {
-        let (card, held) = {
-            let mut st = self.state();
+        let (card, held) = self.shared.state.with(|st| -> Result<_, AgentError> {
             st.calls.push(Call::ReadCard {
                 agent: ep.id.clone(),
             });
@@ -1778,8 +1821,8 @@ impl AgentClient for ScriptedAgent {
                     .or_insert_with(default_card)
                     .access_tier = TierListing::Offered(offer);
             }
-            (card, st.held_card_reads.remove(&ep.id))
-        };
+            Ok((card, st.held_card_reads.remove(&ep.id)))
+        })?;
         if held {
             self.shared.card_gate.notified().await;
         }
@@ -1810,8 +1853,10 @@ impl AgentClient for ScriptedAgent {
                     "only a text message can carry attachments".to_owned(),
                 ));
             }
-            let links = self.state().attachment_links.clone().ok_or_else(|| {
-                AgentError::not_sent("this deployment cannot make a link for an attachment")
+            let links = self.shared.state.with(|state| {
+                state.attachment_links.clone().ok_or_else(|| {
+                    AgentError::not_sent("this deployment cannot make a link for an attachment")
+                })
             })?;
             for file in &req.attachments {
                 let signed = links.link(&file.key).await.map_err(|_| {
@@ -1824,8 +1869,7 @@ impl AgentClient for ScriptedAgent {
                 });
             }
         }
-        let (task, resumed, from, stale, session_news) = {
-            let mut st = self.state();
+        let step = self.shared.state.with(|st| -> Result<_, AgentError> {
             st.calls.push(Call::Send(Box::new(SendCall {
                 agent: req.endpoint.id.clone(),
                 message_id: req.message_id.clone(),
@@ -1900,7 +1944,7 @@ impl AgentClient for ScriptedAgent {
                 ));
             }
             if req.steer {
-                let (envelope, fresh) = steer_into(&mut st, &req)?;
+                let (envelope, fresh) = steer_into(st, &req)?;
                 let sessions = st.steer_lists_sessions.then(|| AgentEnvelope {
                     task_state: None,
                     key: IdemKey::Turn(format!("{}:sessions:1", envelope.task_id)),
@@ -1909,31 +1953,7 @@ impl AgentClient for ScriptedAgent {
                     ))),
                     ..envelope.clone()
                 });
-                drop(st);
-                // The task reads it at its next step: here, at once, as a reply of its own, which
-                // the stream that started the task reports (a steer opens no stream of results).
-                if fresh {
-                    self.shared.push(
-                        &envelope.task_id,
-                        None,
-                        None,
-                        IdemKey::Task(format!("a2a:msg:steered-{}", req.message_id)),
-                        Some(AgentUpdate::Message {
-                            message_id: format!("steered-{}", req.message_id),
-                            text: format!("steered: {text}"),
-                            is_final: false,
-                            purpose: None,
-                        }),
-                    );
-                }
-                return Ok(futures::stream::iter(
-                    sessions
-                        .into_iter()
-                        .chain([envelope])
-                        .map(Ok)
-                        .collect::<Vec<_>>(),
-                )
-                .boxed());
+                return Ok(Err((envelope, fresh, sessions)));
             }
             match script.as_str() {
                 "fail" => return Err(AgentError::Rejected("scripted failure".to_owned())),
@@ -1966,7 +1986,7 @@ impl AgentClient for ScriptedAgent {
                     }),
                     live: None,
                 });
-                (id, true, from, stale, None)
+                Ok(Ok((id, true, from, stale, None)))
             } else {
                 let context = match req.context_id.clone() {
                     Some(named) => {
@@ -2019,8 +2039,37 @@ impl AgentClient for ScriptedAgent {
                         of_session: false,
                     },
                 );
-                let news = session_round(&mut st, &req, &id, &parent_context);
-                (id, false, 0, None, news)
+                let news = session_round(st, &req, &id, &parent_context);
+                Ok(Ok((id, false, 0, None, news)))
+            }
+        })?;
+        let (task, resumed, from, stale, session_news) = match step {
+            Ok(started) => started,
+            Err((envelope, fresh, sessions)) => {
+                // The task reads it at its next step: here, at once, as a reply of its own, which
+                // the stream that started the task reports (a steer opens no stream of results).
+                if fresh {
+                    self.shared.push(
+                        &envelope.task_id,
+                        None,
+                        None,
+                        IdemKey::Task(format!("a2a:msg:steered-{}", req.message_id)),
+                        Some(AgentUpdate::Message {
+                            message_id: format!("steered-{}", req.message_id),
+                            text: format!("steered: {text}"),
+                            is_final: false,
+                            purpose: None,
+                        }),
+                    );
+                }
+                return Ok(futures::stream::iter(
+                    sessions
+                        .into_iter()
+                        .chain([envelope])
+                        .map(Ok)
+                        .collect::<Vec<_>>(),
+                )
+                .boxed());
             }
         };
         // a round of a session says its session first, as the first event of an agent's task does
@@ -2041,7 +2090,10 @@ impl AgentClient for ScriptedAgent {
                 .push_status(&task, AgentTaskState::Submitted, None);
         }
         // Execution continues even if the client goes away (like a real agent host).
-        let verifier = self.state().verifiers.get(&req.endpoint.id).cloned();
+        let verifier = self
+            .shared
+            .state
+            .with(|state| state.verifiers.get(&req.endpoint.id).cloned());
         match verifier {
             Some(script) => {
                 tokio::spawn(verify(Arc::clone(&self.shared), task.clone(), script));
@@ -2073,8 +2125,7 @@ impl AgentClient for ScriptedAgent {
     }
 
     async fn resubscribe(&self, task: &TaskHandle) -> Result<AgentStream, AgentError> {
-        let from = {
-            let mut st = self.state();
+        let from = self.shared.state.with(|st| -> Result<_, AgentError> {
             st.calls.push(Call::Resubscribe {
                 task_id: task.task_id.clone(),
             });
@@ -2091,16 +2142,15 @@ impl AgentClient for ScriptedAgent {
             if rec.state.ends_turn() {
                 return Err(AgentError::TaskNotFound(task.task_id.clone()));
             }
-            rec.log.len()
-        };
+            Ok(rec.log.len())
+        })?;
         // Like the real protocol: a snapshot of the current state first, then live updates.
-        let snapshot = {
-            let st = self.state();
+        let snapshot = self.shared.state.with(|st| -> Result<_, AgentError> {
             let rec = st
                 .tasks
                 .get(&task.task_id)
                 .ok_or_else(|| AgentError::TaskNotFound(task.task_id.clone()))?;
-            AgentEnvelope {
+            Ok(AgentEnvelope {
                 task_id: task.task_id.clone(),
                 context_id: rec.context_id.clone(),
                 task_state: Some(rec.state),
@@ -2112,8 +2162,8 @@ impl AgentClient for ScriptedAgent {
                     tier: None,
                 }),
                 live: None,
-            }
-        };
+            })
+        })?;
         let live = self.shared.follow(task.task_id.clone(), from, None);
         Ok(futures::stream::once(async move { Ok(snapshot) })
             .chain(live)
@@ -2121,19 +2171,19 @@ impl AgentClient for ScriptedAgent {
     }
 
     async fn get_task(&self, task: &TaskHandle) -> Result<TaskSnapshot, AgentError> {
-        let mut st = self.state();
-        st.calls.push(Call::GetTask {
-            task_id: task.task_id.clone(),
-        });
-        if st.unreachable.contains(&task.endpoint.id) {
-            return Err(AgentError::unreachable("agent unreachable"));
-        }
-        snapshot(&st, &task.task_id)
+        self.shared.state.with(|st| {
+            st.calls.push(Call::GetTask {
+                task_id: task.task_id.clone(),
+            });
+            if st.unreachable.contains(&task.endpoint.id) {
+                return Err(AgentError::unreachable("agent unreachable"));
+            }
+            snapshot(st, &task.task_id)
+        })
     }
 
     async fn cancel(&self, task: &TaskHandle) -> Result<TaskSnapshot, AgentError> {
-        {
-            let mut st = self.state();
+        self.shared.state.with(|st| -> Result<(), AgentError> {
             st.calls.push(Call::Cancel {
                 task_id: task.task_id.clone(),
             });
@@ -2153,11 +2203,11 @@ impl AgentClient for ScriptedAgent {
                     rec.state
                 )));
             }
-        }
+            Ok(())
+        })?;
         self.shared
             .push_status(&task.task_id, AgentTaskState::Canceled, None);
-        let st = self.state();
-        snapshot(&st, &task.task_id)
+        self.shared.state.with(|st| snapshot(st, &task.task_id))
     }
 
     async fn find_task_by_message(
@@ -2166,27 +2216,28 @@ impl AgentClient for ScriptedAgent {
         context_id: Option<&str>,
         message_id: &str,
     ) -> Result<Option<String>, AgentError> {
-        let mut st = self.state();
-        st.calls.push(Call::Find {
-            message_id: message_id.to_owned(),
-        });
-        if st.unreachable.contains(&ep.id) {
-            return Err(AgentError::unreachable("agent unreachable"));
-        }
-        if st.find_failures > 0 {
-            if st.find_failures != usize::MAX {
-                st.find_failures -= 1;
+        self.shared.state.with(|st| {
+            st.calls.push(Call::Find {
+                message_id: message_id.to_owned(),
+            });
+            if st.unreachable.contains(&ep.id) {
+                return Err(AgentError::unreachable("agent unreachable"));
             }
-            return Err(AgentError::unreachable("lookup unavailable"));
-        }
-        Ok(st
-            .tasks
-            .iter()
-            .find(|(_, t)| {
-                context_id.is_none_or(|c| t.context_id == c)
-                    && t.message_ids.iter().any(|m| m == message_id)
-            })
-            .map(|(id, _)| id.clone()))
+            if st.find_failures > 0 {
+                if st.find_failures != usize::MAX {
+                    st.find_failures -= 1;
+                }
+                return Err(AgentError::unreachable("lookup unavailable"));
+            }
+            Ok(st
+                .tasks
+                .iter()
+                .find(|(_, t)| {
+                    context_id.is_none_or(|c| t.context_id == c)
+                        && t.message_ids.iter().any(|m| m == message_id)
+                })
+                .map(|(id, _)| id.clone()))
+        })
     }
 }
 

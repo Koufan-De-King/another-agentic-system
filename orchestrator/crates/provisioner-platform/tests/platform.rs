@@ -6,9 +6,10 @@
 //! stub cannot, and the conformance cases need it.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -63,20 +64,20 @@ impl Agent {
 
 #[derive(Default)]
 struct Platform {
-    agents: Mutex<HashMap<String, Agent>>,
+    agents: Cell<HashMap<String, Agent>>,
     delay_ms: AtomicU64,
     next_uid: AtomicU64,
-    requests: Mutex<Vec<String>>,
+    requests: Cell<Vec<String>>,
     /// When set, a create answers `409` with this problem slug whatever the agents are.
-    conflict: Mutex<Option<&'static str>>,
+    conflict: Cell<Option<&'static str>>,
     /// When set, a read answers this state and these `conditions` (the shape of the platform's
     /// detail: `{type, status, reason}`) for every agent that exists.
-    forced_state: Mutex<Option<(&'static str, Vec<Value>)>>,
+    forced_state: Cell<Option<(&'static str, Vec<Value>)>>,
     /// When set, a write answers this status with a problem of this slug that **quotes the whole
     /// request body** (a platform that echoes what it was sent, the account included).
-    echo: Mutex<Option<(StatusCode, &'static str)>>,
+    echo: Cell<Option<(StatusCode, &'static str)>>,
     /// The replies `echo` answered with, as they were sent.
-    echoed: Mutex<Vec<String>>,
+    echoed: Cell<Vec<String>>,
 }
 
 type Shared = Arc<Platform>;
@@ -117,17 +118,15 @@ async fn read(
     headers: HeaderMap,
 ) -> Response {
     p.requests
-        .lock()
-        .unwrap()
-        .push(format!("GET {owner}/{name}"));
+        .with(|state| state.push(format!("GET {owner}/{name}")));
     if !authorised(&headers) {
         return problem(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    let forced = p.forced_state.lock().unwrap().clone();
-    match p.agents.lock().unwrap().get(&name) {
+    let forced = p.forced_state.with(|state| state.clone());
+    p.agents.with(|state| match state.get(&name) {
         Some(a) if a.owner == owner => detail(&name, a, forced.as_ref()),
         _ => problem(StatusCode::NOT_FOUND, "not-found"),
-    }
+    })
 }
 
 async fn write(
@@ -137,15 +136,13 @@ async fn write(
     body: String,
 ) -> Response {
     p.requests
-        .lock()
-        .unwrap()
-        .push(format!("PUT {owner}/{name}"));
+        .with(|state| state.push(format!("PUT {owner}/{name}")));
     if !authorised(&headers) {
         return problem(StatusCode::UNAUTHORIZED, "unauthorized");
     }
-    if let Some((status, slug)) = *p.echo.lock().unwrap() {
+    if let Some((status, slug)) = p.echo.get() {
         let reply = json!({"type": format!("urn:vymalo:agents:problem:{slug}"), "title": body, "detail": body, "status": status.as_u16()}).to_string();
-        p.echoed.lock().unwrap().push(reply.clone());
+        p.echoed.with(|state| state.push(reply.clone()));
         return (
             status,
             [(header::CONTENT_TYPE, "application/problem+json")],
@@ -169,50 +166,51 @@ async fn write(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let delay = Duration::from_millis(p.delay_ms.load(Ordering::SeqCst));
-    let mut agents = p.agents.lock().unwrap();
-    let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok());
-    let if_none = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok());
-    match (if_match, if_none) {
-        (None, Some("*")) => {
-            if let Some(slug) = *p.conflict.lock().unwrap() {
-                return problem(StatusCode::CONFLICT, slug);
+    p.agents.with(|agents| {
+        let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok());
+        let if_none = headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok());
+        match (if_match, if_none) {
+            (None, Some("*")) => {
+                if let Some(slug) = p.conflict.get() {
+                    return problem(StatusCode::CONFLICT, slug);
+                }
+                if agents.contains_key(&name) {
+                    return problem(StatusCode::CONFLICT, "already-exists");
+                }
+                let uid = p.next_uid.fetch_add(1, Ordering::SeqCst);
+                let agent = Agent {
+                    owner,
+                    uid,
+                    generation: 1,
+                    suspend,
+                    form,
+                    ready_at: Instant::now() + delay,
+                    deleted_at: None,
+                };
+                let etag = agent.etag();
+                agents.insert(name, agent);
+                (StatusCode::CREATED, [(header::ETAG, etag)], "{}").into_response()
             }
-            if agents.contains_key(&name) {
-                return problem(StatusCode::CONFLICT, "already-exists");
-            }
-            let uid = p.next_uid.fetch_add(1, Ordering::SeqCst);
-            let agent = Agent {
-                owner,
-                uid,
-                generation: 1,
-                suspend,
-                form,
-                ready_at: Instant::now() + delay,
-                deleted_at: None,
-            };
-            let etag = agent.etag();
-            agents.insert(name, agent);
-            (StatusCode::CREATED, [(header::ETAG, etag)], "{}").into_response()
+            (Some(tag), None) => match agents.get_mut(&name) {
+                Some(a) if a.owner == owner => {
+                    if a.etag() != tag {
+                        return problem(StatusCode::PRECONDITION_FAILED, "stale");
+                    }
+                    if a.suspend && !suspend {
+                        a.ready_at = Instant::now() + delay;
+                    }
+                    a.suspend = suspend;
+                    a.form = form;
+                    a.generation += 1;
+                    (StatusCode::OK, [(header::ETAG, a.etag())], "{}").into_response()
+                }
+                _ => problem(StatusCode::NOT_FOUND, "not-found"),
+            },
+            _ => problem(StatusCode::PRECONDITION_REQUIRED, "precondition-required"),
         }
-        (Some(tag), None) => match agents.get_mut(&name) {
-            Some(a) if a.owner == owner => {
-                if a.etag() != tag {
-                    return problem(StatusCode::PRECONDITION_FAILED, "stale");
-                }
-                if a.suspend && !suspend {
-                    a.ready_at = Instant::now() + delay;
-                }
-                a.suspend = suspend;
-                a.form = form;
-                a.generation += 1;
-                (StatusCode::OK, [(header::ETAG, a.etag())], "{}").into_response()
-            }
-            _ => problem(StatusCode::NOT_FOUND, "not-found"),
-        },
-        _ => problem(StatusCode::PRECONDITION_REQUIRED, "precondition-required"),
-    }
+    })
 }
 
 async fn remove(
@@ -221,17 +219,14 @@ async fn remove(
     headers: HeaderMap,
 ) -> Response {
     p.requests
-        .lock()
-        .unwrap()
-        .push(format!("DELETE {owner}/{name}"));
+        .with(|state| state.push(format!("DELETE {owner}/{name}")));
     if !authorised(&headers) {
         return problem(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     let Some(tag) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()) else {
         return problem(StatusCode::PRECONDITION_REQUIRED, "precondition-required");
     };
-    let mut agents = p.agents.lock().unwrap();
-    match agents.get(&name) {
+    p.agents.with(|agents| match agents.get(&name) {
         Some(a) if a.owner == owner => {
             if a.etag() != tag {
                 return problem(StatusCode::PRECONDITION_FAILED, "stale");
@@ -240,7 +235,7 @@ async fn remove(
             StatusCode::NO_CONTENT.into_response()
         }
         _ => problem(StatusCode::NOT_FOUND, "not-found"),
-    }
+    })
 }
 
 struct Fixture {
@@ -268,10 +263,6 @@ fn config(url: &str, token: &str) -> PlatformConfig {
             AgentKind::Coder,
             json!({"agent": {"kind": "coder"}, "model": {"endpoint": "e", "model": "m"}}),
         )
-        .with_form(
-            AgentKind::Workspace,
-            json!({"agent": {"kind": "folder"}, "model": {"endpoint": "e", "model": "m"}}),
-        )
         .with_poll_interval(Duration::from_millis(20))
         .with_ready_timeout(Duration::from_secs(10))
         .without_system_proxy()
@@ -283,7 +274,7 @@ impl ProvisionerFixture for Fixture {
         &self.provisioner
     }
     fn agent_count(&self) -> usize {
-        self.platform.agents.lock().unwrap().len()
+        self.platform.agents.with(|state| state.len())
     }
     fn set_ready_delay(&self, delay: Duration) {
         self.platform
@@ -316,24 +307,26 @@ async fn a_wrong_token_is_refused_and_makes_nothing() {
         .await
         .unwrap_err();
     assert!(matches!(err, ProvisionError::Refused), "{err:?}");
-    assert!(platform.agents.lock().unwrap().is_empty());
+    assert!(platform.agents.with(|state| state.is_empty()));
 }
 
 #[tokio::test]
 async fn an_agent_of_another_owner_with_the_same_name_is_never_touched() {
     let (url, platform) = serve().await;
-    platform.agents.lock().unwrap().insert(
-        "coder-x".into(),
-        Agent {
-            owner: "mallory".into(),
-            uid: 99,
-            generation: 1,
-            suspend: true,
-            form: json!({}),
-            ready_at: Instant::now(),
-            deleted_at: None,
-        },
-    );
+    platform.agents.with(|state| {
+        state.insert(
+            "coder-x".into(),
+            Agent {
+                owner: "mallory".into(),
+                uid: 99,
+                generation: 1,
+                suspend: true,
+                form: json!({}),
+                ready_at: Instant::now(),
+                deleted_at: None,
+            },
+        )
+    });
     let p = PlatformProvisioner::new(config(&url, TOKEN)).unwrap();
     let err = p
         .ensure_ready(&owner("x"), AgentKind::Coder, &account())
@@ -344,26 +337,28 @@ async fn an_agent_of_another_owner_with_the_same_name_is_never_touched() {
         .await
         .unwrap();
     p.delete(&owner("x"), AgentKind::Coder).await.unwrap();
-    let agents = platform.agents.lock().unwrap();
-    let theirs = &agents["coder-x"];
-    assert!(theirs.suspend, "still suspended");
-    assert_eq!(theirs.generation, 1, "never written");
+    platform.agents.with(|agents| {
+        let theirs = &agents["coder-x"];
+        assert!(theirs.suspend, "still suspended");
+        assert_eq!(theirs.generation, 1, "never written");
+    })
 }
 
 #[tokio::test]
 async fn the_platform_gets_the_form_of_the_kind_with_the_owner_and_no_suspend() {
     let (url, platform) = serve().await;
     let p = PlatformProvisioner::new(config(&url, TOKEN)).unwrap();
-    p.ensure_ready(&owner("zed"), AgentKind::Workspace, &account())
+    p.ensure_ready(&owner("zed"), AgentKind::Coder, &account())
         .await
         .unwrap();
-    let agents = platform.agents.lock().unwrap();
-    let form = &agents["workspace-zed"].form;
-    assert_eq!(form["owner"], "zed");
-    assert_eq!(form["name"], "workspace-zed");
-    assert_eq!(form["account"], ACCOUNT);
-    assert_eq!(form["suspend"], false);
-    assert_eq!(form["agent"]["kind"], "folder");
+    platform.agents.with(|agents| {
+        let form = &agents["coder-zed"].form;
+        assert_eq!(form["owner"], "zed");
+        assert_eq!(form["name"], "coder-zed");
+        assert_eq!(form["account"], ACCOUNT);
+        assert_eq!(form["suspend"], false);
+        assert_eq!(form["agent"]["kind"], "coder");
+    })
 }
 
 #[tokio::test]
@@ -378,13 +373,13 @@ async fn every_replace_carries_the_persons_account_beside_name_owner_and_suspend
     let forget = || {
         platform
             .agents
-            .lock()
-            .unwrap()
-            .get_mut("coder-yan")
-            .unwrap()
-            .form = json!({});
+            .with(|state| state.get_mut("coder-yan").unwrap().form = json!({}));
     };
-    let sent = || platform.agents.lock().unwrap()["coder-yan"].form.clone();
+    let sent = || {
+        platform
+            .agents
+            .with(|state| state["coder-yan"].form.clone())
+    };
     let check = |form: Value, suspend: bool| {
         assert_eq!(form["account"], ACCOUNT, "{suspend}");
         assert_eq!(form["name"], "coder-yan");
@@ -438,14 +433,15 @@ fn all_text(e: &ProvisionError) -> String {
 async fn an_answer_that_quotes_the_account_puts_it_in_no_error() {
     let check = |platform: &Shared, what: &str, err: &ProvisionError| {
         // the control: the answer the adapter was given did hold the account
-        let replies = platform.echoed.lock().unwrap();
-        assert!(
-            replies.last().is_some_and(|reply| reply.contains(ACCOUNT)),
-            "{what}: the stand-in's reply quoted no account"
-        );
-        for text in [all_text(err), all_text(&err.duplicate())] {
-            assert!(!text.contains(ACCOUNT), "{what}: {text}");
-        }
+        platform.echoed.with(|replies| {
+            assert!(
+                replies.last().is_some_and(|reply| reply.contains(ACCOUNT)),
+                "{what}: the stand-in's reply quoted no account"
+            );
+            for text in [all_text(err), all_text(&err.duplicate())] {
+                assert!(!text.contains(ACCOUNT), "{what}: {text}");
+            }
+        })
     };
     for (status, slug) in [
         (StatusCode::UNPROCESSABLE_ENTITY, "invalid"),
@@ -458,7 +454,7 @@ async fn an_answer_that_quotes_the_account_puts_it_in_no_error() {
     ] {
         // a create
         let (url, platform) = serve().await;
-        *platform.echo.lock().unwrap() = Some((status, slug));
+        platform.echo.with(|state| *state = Some((status, slug)));
         let p = PlatformProvisioner::new(config(&url, TOKEN)).unwrap();
         let err = p
             .ensure_ready(&owner("quiet"), AgentKind::Coder, &account())
@@ -467,13 +463,13 @@ async fn an_answer_that_quotes_the_account_puts_it_in_no_error() {
         check(&platform, slug, &err);
 
         // a replace; a `409` there is read again until the races run out, and every status errs
-        *platform.echo.lock().unwrap() = None;
+        platform.echo.with(|state| *state = None);
         p.ensure_ready(&owner("quiet"), AgentKind::Coder, &account())
             .await
             .unwrap();
-        *platform.echo.lock().unwrap() = Some((status, slug));
+        platform.echo.with(|state| *state = Some((status, slug)));
         // forget the create's reply: the control below must see one made by the replace
-        platform.echoed.lock().unwrap().clear();
+        platform.echoed.with(|state| state.clear());
         let err = p
             .suspend(&owner("quiet"), AgentKind::Coder, &account())
             .await
@@ -517,7 +513,9 @@ async fn platform_reading(
     timeout: Duration,
 ) -> (PlatformProvisioner, Shared) {
     let (url, platform) = serve().await;
-    *platform.forced_state.lock().unwrap() = Some((state, conditions));
+    platform
+        .forced_state
+        .with(|guard| *guard = Some((state, conditions)));
     let p = PlatformProvisioner::new(config(&url, TOKEN).with_ready_timeout(timeout)).unwrap();
     (p, platform)
 }
@@ -525,11 +523,7 @@ async fn platform_reading(
 fn gets(platform: &Shared) -> usize {
     platform
         .requests
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|r| r.starts_with("GET "))
-        .count()
+        .with(|state| state.iter().filter(|r| r.starts_with("GET ")).count())
 }
 
 /// After `after`, the platform reads the agent as it really is (ready).
@@ -537,7 +531,7 @@ fn clear_after(platform: &Shared, after: Duration) {
     let platform = platform.clone();
     tokio::spawn(async move {
         tokio::time::sleep(after).await;
-        *platform.forced_state.lock().unwrap() = None;
+        platform.forced_state.with(|state| *state = None);
     });
 }
 
@@ -707,11 +701,7 @@ async fn an_unreachable_platform_is_unavailable() {
 async fn put_count(platform: &Shared) -> usize {
     platform
         .requests
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|r| r.starts_with("PUT"))
-        .count()
+        .with(|state| state.iter().filter(|r| r.starts_with("PUT")).count())
 }
 
 #[tokio::test]
@@ -723,7 +713,7 @@ async fn a_409_that_is_not_already_exists_is_not_made() {
         ("something-new", "unavailable"),
     ] {
         let (url, platform) = serve().await;
-        *platform.conflict.lock().unwrap() = Some(slug);
+        platform.conflict.with(|state| *state = Some(slug));
         let p = PlatformProvisioner::new(config(&url, TOKEN)).unwrap();
         let err = p
             .ensure_ready(&owner("gita"), AgentKind::Coder, &account())
@@ -737,6 +727,6 @@ async fn a_409_that_is_not_already_exists_is_not_made() {
         };
         assert_eq!(got, expect, "{slug}");
         assert_eq!(put_count(&platform).await, 1, "{slug}: no second create");
-        assert!(platform.agents.lock().unwrap().is_empty(), "{slug}");
+        assert!(platform.agents.with(|state| state.is_empty()), "{slug}");
     }
 }

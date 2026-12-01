@@ -149,20 +149,19 @@ pub fn init_stderr(format: LogFormat, spec: Option<&str>) {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::io;
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::Arc;
+
+    use orch_cell::Cell;
 
     use super::*;
 
     /// A `MakeWriter` that appends to a shared buffer.
     #[derive(Clone, Default)]
-    struct Buf(Arc<Mutex<Vec<u8>>>);
+    struct Buf(Arc<Cell<Vec<u8>>>);
 
     impl io::Write for Buf {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend_from_slice(bytes);
+            self.0.with(|state| state.extend_from_slice(bytes));
             Ok(bytes.len())
         }
 
@@ -181,13 +180,7 @@ mod tests {
 
     impl Buf {
         fn text(&self) -> String {
-            String::from_utf8(
-                self.0
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone(),
-            )
-            .unwrap()
+            String::from_utf8(self.0.with(|state| state.clone())).unwrap()
         }
     }
 

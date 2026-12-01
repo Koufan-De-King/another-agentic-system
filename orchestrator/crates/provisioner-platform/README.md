@@ -1,7 +1,7 @@
 # orch-provisioner-platform
 
-`AgentProvisioner` over the Platform API's owner routes: a person's first message to a coder or
-workspace agent makes their agent, a later one resumes it, and the call waits until it is `ready`.
+`AgentProvisioner` over the Platform API's owner routes: a person's first message to a coder
+agent makes their agent, a later one resumes it, and the call waits until it is `ready`.
 
 ## Where it sits
 
@@ -56,7 +56,7 @@ stateDiagram-v2
 
 ## What it does
 
-* The agent is named `<kind>-<owner>` (`coder-<owner>`, `workspace-<owner>`): one per owner and
+* The agent is named `<kind>-<owner>` (`coder-<owner>`): one per owner and
   kind, so two first messages at once name one agent. The create is conditional, so the platform
   makes one and answers the other `409` `already-exists`, which the adapter reads as "it exists".
   The platform's other `409`s on that route are told apart by the problem's `type`
@@ -118,7 +118,7 @@ serial changes, with the same redirect and proxy settings as the bearer mode (th
 
 The `orchestrator` binary builds the provisioner from the `provisioner:` section of its configuration
 (Cargo feature `provisioner-platform`, on by default; [`docs/api/config.md`](../../../docs/api/config.md#provisioner)).
-The message path of `orch-app` calls it: before a message to the agent the deployment calls `coder` or `workspace` is written, `ensure_ready` makes or resumes the person's agent and waits ([`Provisioning`](../app/README.md), ANR-806), and the dispatcher then sends the message to that agent, found in the registry under the name `ensure_ready` returns (ANR-1061). The wait-ready bound the application reports is the `readyTimeoutSecs` given to this adapter.
+The message path of `orch-app` calls it: before a message to the agent the deployment calls `coder` is written, `ensure_ready` makes or resumes the person's agent and waits ([`Provisioning`](../app/README.md), ANR-806), and the dispatcher then sends the message to that agent, found in the registry under the name `ensure_ready` returns (ANR-1061). The wait-ready bound the application reports is the `readyTimeoutSecs` given to this adapter.
 
 ## Tests
 

@@ -27,8 +27,13 @@ use crate::types::{
     UserToolServers,
 };
 
-/// The tokens of the run routes: the orchestrator's own, each agent's, the meter's.
-type InternalTokens = (Option<Secret>, BTreeMap<String, Secret>, Option<Secret>);
+/// The tokens of the run routes: the orchestrator's own, each agent's, the meter's, the injector's.
+type InternalTokens = (
+    Option<Secret>,
+    BTreeMap<String, Secret>,
+    Option<Secret>,
+    Option<Secret>,
+);
 
 /// What `gate.maxAttempts` is when it is not set and the cap allows it (the core's default).
 pub const DEFAULT_MAX_ATTEMPTS: u64 = 3;
@@ -94,6 +99,9 @@ pub struct Secrets {
     pub internal_agent_tokens: BTreeMap<String, Secret>,
     /// `server.internal.meter`: the operator's meter bearer token on the account route (ADR 0108).
     pub internal_meter_token: Option<Secret>,
+    /// `server.internal.injector`: the model-credential injector's bearer token on the lease route
+    /// (ADR 0084).
+    pub internal_injector_token: Option<Secret>,
     /// `webhooks.generic.secrets`; empty when the section is absent or this process serves no
     /// routes (a worker is not asked for secrets it would never use).
     pub webhook_generic: Vec<Secret>,
@@ -1752,7 +1760,7 @@ impl Checker<'_> {
     /// the orchestrator's token first, so a duplicate would silently make one caller another.
     fn internal_tokens(&mut self, cfg: &Config) -> InternalTokens {
         let Some(section) = &cfg.server.internal else {
-            return (None, BTreeMap::new(), None);
+            return (None, BTreeMap::new(), None, None);
         };
         let token = self.resolve(&section.token, "server.internal.token", true);
         if let Some(token) = &token {
@@ -1771,9 +1779,24 @@ impl Checker<'_> {
             self.at_least(&secret, "server.internal.meter");
             Some(secret)
         });
+        let injector = section.injector.as_ref().and_then(|reference| {
+            let secret = self.resolve(reference, "server.internal.injector", true)?;
+            self.at_least(&secret, "server.internal.injector");
+            Some(secret)
+        });
         let mut seen: Vec<(String, &str)> = Vec::new();
         if let Some(token) = &token {
             seen.push(("server.internal.token".to_owned(), token.expose()));
+        }
+        if let Some(injector) = &injector {
+            if seen.iter().any(|(_, value)| *value == injector.expose()) {
+                self.invalid(
+                    "server.internal.injector",
+                    "is the same token as another caller of the run routes: each caller has its own",
+                );
+            } else {
+                seen.push(("server.internal.injector".to_owned(), injector.expose()));
+            }
         }
         if let Some(meter) = &meter {
             if seen.iter().any(|(_, value)| *value == meter.expose()) {
@@ -1796,7 +1819,7 @@ impl Checker<'_> {
                 seen.push((at, secret.expose()));
             }
         }
-        (token, agents, meter)
+        (token, agents, meter, injector)
     }
 
     /// Resolves every secret the process uses. `None` when `database.url` cannot be.
@@ -1911,7 +1934,7 @@ impl Checker<'_> {
                 }
             }
         }
-        let (internal_token, internal_agent_tokens, internal_meter_token) =
+        let (internal_token, internal_agent_tokens, internal_meter_token, internal_injector_token) =
             self.internal_tokens(cfg);
         let webhook_generic = match &cfg.webhooks.generic {
             Some(section) if serves => self.list(
@@ -2036,6 +2059,7 @@ impl Checker<'_> {
             internal_token,
             internal_agent_tokens,
             internal_meter_token,
+            internal_injector_token,
             webhook_generic,
             webhook_github,
             tool_servers,

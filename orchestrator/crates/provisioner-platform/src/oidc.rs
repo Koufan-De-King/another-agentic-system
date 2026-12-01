@@ -4,8 +4,8 @@
 //! `user`, `audience` and `roles`); a real issuer ignores or refuses them, so use a real adapter
 //! there.
 
+use orch_cell::Cell;
 use std::fmt;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use orch_ports::{
@@ -56,7 +56,7 @@ pub struct OidcClientCredentials {
     http: reqwest::Client,
     url: Url,
     body: SecretString,
-    cache: Mutex<Option<(PlatformToken, Instant)>>,
+    cache: Cell<Option<(PlatformToken, Instant)>>,
 }
 
 impl fmt::Debug for OidcClientCredentials {
@@ -102,14 +102,15 @@ impl OidcClientCredentials {
             http,
             url,
             body: SecretString::from(form.finish()),
-            cache: Mutex::new(None),
+            cache: Cell::new(None),
         })
     }
 
     fn cached(&self) -> Option<PlatformToken> {
-        let cache = self.cache.lock().ok()?;
-        let (token, until) = cache.as_ref()?;
-        (Instant::now() < *until).then(|| token.clone())
+        self.cache.with(|cache| {
+            let (token, until) = cache.as_ref()?;
+            (Instant::now() < *until).then(|| token.clone())
+        })
     }
 
     async fn fetch(&self) -> Result<PlatformToken, PlatformCredentialsError> {
@@ -144,9 +145,7 @@ impl OidcClientCredentials {
             .map_or(FALLBACK_TTL, Duration::from_secs);
         let token = PlatformToken::new(access);
         let until = Instant::now() + lives.saturating_sub(SKEW);
-        if let Ok(mut cache) = self.cache.lock() {
-            *cache = Some((token.clone(), until));
-        }
+        self.cache.set(Some((token.clone(), until)));
         Ok(token)
     }
 }

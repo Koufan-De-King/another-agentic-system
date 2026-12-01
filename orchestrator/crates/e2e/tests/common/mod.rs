@@ -469,7 +469,7 @@ pub struct World {
     lapsing_leases: bool,
     /// The address the grants name, bound before any instance exists (see [`Setup::thread_tools`]);
     /// the first instance with the thread-tools surface serves on it.
-    thread_tools_listener: std::sync::Mutex<Option<std::net::TcpListener>>,
+    thread_tools_listener: orch_cell::Cell<Option<std::net::TcpListener>>,
 }
 
 impl World {
@@ -631,7 +631,7 @@ impl World {
             uploads: setup.uploads,
             downloads: setup.downloads,
             lapsing_leases: setup.lapsing_leases,
-            thread_tools_listener: std::sync::Mutex::new(thread_tools_listener),
+            thread_tools_listener: orch_cell::Cell::new(thread_tools_listener),
         }
     }
 
@@ -799,7 +799,7 @@ impl World {
     async fn listener_for(&self, surfaces: Surfaces) -> tokio::net::TcpListener {
         let reserved = surfaces
             .thread_tools
-            .then(|| self.thread_tools_listener.lock().unwrap().take())
+            .then(|| self.thread_tools_listener.with(|state| state.take()))
             .flatten();
         match reserved {
             Some(listener) => tokio::net::TcpListener::from_std(listener).unwrap(),

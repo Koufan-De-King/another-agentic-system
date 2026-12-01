@@ -5,6 +5,10 @@
 {{- $authorinoSvc := include "agentic.injector.authorinoService" . -}}
 {{- $secret := include "agentic.injector.secret" . -}}
 {{- $budgetSecret := include "agentic.injector.budgetSecret" . -}}
+{{- $budgetOn := include "agentic.injector.budgetOn" . -}}
+{{- $tokenReview := include "agentic.injector.tokenReview" . -}}
+{{- $accountHeader := .Values.injector.accountHeader -}}
+{{- $selector := include "agentic.injector.authConfigSelector" . -}}
 {{- $upstream := urlParse .Values.injector.upstream.url -}}
 {{- $port := regexFind ":[0-9]+$" $upstream.host | trimPrefix ":" -}}
 {{- if not $port -}}
@@ -145,6 +149,10 @@ metadata:
     {{- include "agentic.labels" $labels | nindent 4 }}
 spec:
   replicas: {{ int .Values.injector.authorino.replicas }}
+  # This instance reads the AuthConfigs that carry this label and no others, so it cannot load another instance's
+  # (which would answer a host it was never meant to) and, with the label selector set on the others, they cannot load
+  # this one's. An instance with no selector reads every AuthConfig of the cluster: set one on each other instance.
+  authConfigLabelSelectors: {{ $selector | quote }}
   listener:
     tls:
       enabled: false
@@ -154,12 +162,14 @@ spec:
       enabled: false
 ---
 # The injector's contract, and the only place the model credential and the caller's account are decided:
-#  1. authenticate the agent pod (a TokenReview of its service-account token);
+#  1. identify the agent: a TokenReview of its service-account token (`agentIdentity.mode: tokenReview`), or, in the
+#     bridge mode `anonymous`, nobody: the NetworkPolicy at the end of this file admits only the agents' pods;
 #  2. ask the broker's run-lease route for the run named by `X-Run-Id`, with the injector's own token;
 #  3. cache that answer per run for at most the lease;
-#  4. read the person's balance from the ledger's budget read, with the lease's account id and the injector's own
+#  4. (only with `injector.budget.url`) read the person's balance from the ledger's budget read, with the lease's account id and the injector's own
 #     secret — a READ, never a debit (ADR 0084 decision 7);
-#  5. add `Authorization`, `x-account-id` and `x-budget-remaining` upstream only. Envoy Gateway applies the
+#  5. add `Authorization`, the account header (`injector.accountHeader`, `x-account-id` by default) and, with a budget,
+#     `x-budget-remaining` upstream only. Envoy Gateway applies the
 #     ok_response headers and replaces a client-sent header of the same name (verified 2026-11-24: exactly one header
 #     at the upstream), so a client cannot choose its own balance either;
 #  6. deny when the lease carries no token or no account id, or when the balance could not be read. A refused lookup
@@ -190,11 +200,13 @@ metadata:
   name: {{ $gw }}
   labels:
     {{- include "agentic.labels" $labels | nindent 4 }}
+    {{ include "agentic.injector.authConfigLabelKey" . }}: {{ $authorino | quote }}
 spec:
   hosts:
     - "*"
   authentication:
     "agent":
+{{- if $tokenReview }}
       # The agents' audience(s) from `injector.authorino.audiences`, and always the orchestrator's own, whose projected
       # token this chart mounts for the thread titles and descriptions (card ANR-670). A deployment that names none
       # accepts no agent pod: Authorino's default is the protected service's host name, which no projected token carries.
@@ -204,6 +216,12 @@ spec:
           - {{ . }}
           {{- end }}
           - {{ include "agentic.injector.orchestratorAudience" . }}
+{{- else }}
+      # `agentIdentity.mode: anonymous` (the bridge of ADR 0101, amended 2026-11-30): the caller is who the NetworkPolicy
+      # below lets reach the injector's Envoy, as adam-rs's ADR 0067 does. adam's `MODEL_AUTH=injector` sends `X-Run-Id`
+      # and no `Authorization`, so there is no token to review; the run id alone names the lease.
+      anonymous: {}
+{{- end }}
   metadata:
     "lease":
       # A request without a run id is denied below; do not call the broker with an empty run.
@@ -225,6 +243,7 @@ spec:
         key:
           selector: request.headers.x-run-id
         ttl: {{ int .Values.injector.broker.cacheTtlSecs }}
+{{- if $budgetOn }}
     "budget":
       # The person's balance, read at every model call (ADR 0084 decision 7): a READ of the ledger's budget, never a
       # debit. It needs the lease's account id, so it runs in the priority group after the lease (Authorino evaluates
@@ -252,6 +271,7 @@ spec:
         key:
           selector: auth.metadata.lease.accountId
         ttl: {{ int .Values.injector.budget.cacheTtlSecs }}
+{{- end }}
   authorization:
     "run-id":
       patternMatching:
@@ -274,6 +294,7 @@ spec:
           - selector: auth.metadata.lease.accountId
             operator: neq
             value: ""
+{{- if $budgetOn }}
     # The balance the ledger could not answer (its 401/503, or a timeout) leaves the metadata unset: refuse here, so a
     # call whose balance nobody read reaches no model. A balance the ledger DID answer — including zero, and including
     # an account it has never seen (200, zero) — passes here and is judged by the EnvoyExtensionPolicy below, which is
@@ -284,21 +305,24 @@ spec:
           - selector: auth.metadata.budget.remaining_micros
             operator: neq
             value: ""
+{{- end }}
   response:
     success:
       headers:
         "Authorization":
           plain:
             selector: "Bearer {auth.metadata.lease.token}"
-        "x-account-id":
+        {{ $accountHeader | quote }}:
           plain:
             selector: "{auth.metadata.lease.accountId}"
+{{- if $budgetOn }}
         # The balance the request was judged by, in micro-USD, for the EnvoyExtensionPolicy that answers 402. The
         # client's own copy of this header is replaced, and the filter removes it before the model endpoint, so the
         # person's balance never leaves the injector.
         "x-budget-remaining":
           plain:
             selector: "{auth.metadata.budget.remaining_micros}"
+{{- end }}
 ---
 # The generated HTTPRoute of the AIGatewayRoute above has the same name. Scoping the policy to it (rather than the
 # whole Gateway) is what the spike verified: `targetRefs: kind=HTTPRoute name=<route>` reports Accepted.
@@ -320,6 +344,7 @@ spec:
       backendRefs:
         - name: {{ $authorinoSvc }}
           port: 50051
+{{- if $budgetOn }}
 ---
 # The 402 a spent balance earns, which Authorino cannot produce per rule: its denial status is one code for the whole
 # authorization phase (v0.26.4 `response.unauthorized.code`, 300-599). A zero balance denied there would make a refused
@@ -362,6 +387,7 @@ spec:
           end
           headers:remove("x-budget-remaining")
         end
+{{- end }}
 {{- if .Values.externalSecrets.enabled }}
 ---
 # The injector's token for the broker's run-lease route, from AWS like every secret of this chart: a property name,
@@ -385,6 +411,7 @@ spec:
       remoteRef:
         key: {{ required "externalSecrets.key is required" $es.key }}
         property: {{ required "injector.broker.tokenProperty is required with externalSecrets.enabled" .Values.injector.broker.tokenProperty }}
+{{- if $budgetOn }}
 ---
 # The shared secret of the ledger's budget read, the same way: a property of the AWS secret, never a value. With
 # externalSecrets off, the deployment creates this Secret itself.
@@ -407,5 +434,41 @@ spec:
       remoteRef:
         key: {{ required "externalSecrets.key is required" $es.key }}
         property: {{ required "injector.budget.tokenProperty is required with externalSecrets.enabled" .Values.injector.budget.tokenProperty }}
+{{- end }}
+{{- end }}
+{{- if not $tokenReview }}
+---
+# Who may call the injector, in the bridge mode `anonymous` (ADR 0101, amended 2026-11-30; adam-rs's ADR 0067 does the same):
+# the AuthConfig above asks no token, so the network is the identity. Only the agents' namespace (and pods, when
+# `injector.agentIdentity.anonymous.matchLabels` is set) reach the Envoy proxy pods of the injector's Gateway, on the
+# listener's container port (Envoy Gateway adds 10000 to a listener port below 1024: 80 is 10080). Every other ingress to
+# those pods, metrics included, is closed by this policy. It needs a CNI that enforces NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $gw }}-agents
+  namespace: {{ .Values.injector.envoyNamespace | quote }}
+  labels:
+    {{- include "agentic.labels" $labels | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      gateway.envoyproxy.io/owning-gateway-name: {{ $gw | quote }}
+      gateway.envoyproxy.io/owning-gateway-namespace: {{ .Release.Namespace | quote }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.injector.agentIdentity.anonymous.namespace | quote }}
+          {{- with .Values.injector.agentIdentity.anonymous.matchLabels }}
+          podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
+      ports:
+        - protocol: TCP
+          port: 10080
 {{- end }}
 {{- end }}

@@ -9,6 +9,7 @@ description = "The MCP server surface: list_agents, start_job, get_job, answer a
 readme = "README.md"
 
 [dependencies]
+orch-cell.workspace = true
 orch-core.workspace = true
 orch-app.workspace = true
 orch-ports.workspace = true

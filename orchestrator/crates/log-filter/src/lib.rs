@@ -92,8 +92,9 @@ pub fn env_filter_from_env() -> EnvFilter {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::io;
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::Arc;
 
+    use orch_cell::Cell;
     use tracing_subscriber::fmt::MakeWriter;
 
     use super::*;
@@ -146,14 +147,11 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct Captured(Arc<Mutex<Vec<u8>>>);
+    struct Captured(Arc<Cell<Vec<u8>>>);
 
     impl io::Write for Captured {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend_from_slice(buf);
+            self.0.with(|state| state.extend_from_slice(buf));
             Ok(buf.len())
         }
 
@@ -186,7 +184,7 @@ mod tests {
             tracing::info!(target: "orch_app", "an info of ours");
             tracing::trace!(target: "orch_app", "a trace of ours");
         });
-        String::from_utf8(captured.0.lock().unwrap().clone()).unwrap()
+        String::from_utf8(captured.0.with(|state| state.clone())).unwrap()
     }
 
     #[test]

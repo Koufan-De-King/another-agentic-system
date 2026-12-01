@@ -598,14 +598,11 @@ async fn a_count_that_fails_is_a_warning_and_not_a_stop() {
 
 /// A `MakeWriter` that appends to a shared buffer, to read what was logged.
 #[derive(Clone, Default)]
-struct Logged(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+struct Logged(std::sync::Arc<orch_cell::Cell<Vec<u8>>>);
 
 impl std::io::Write for Logged {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend_from_slice(bytes);
+        self.0.with(|state| state.extend_from_slice(bytes));
         Ok(bytes.len())
     }
 
@@ -630,10 +627,6 @@ async fn logging<T>(work: impl std::future::Future<Output = T>) -> (T, String) {
         .with_ansi(false)
         .finish();
     let out = work.with_subscriber(subscriber).await;
-    let bytes = buf
-        .0
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    let bytes = buf.0.with(|state| state.clone());
     (out, String::from_utf8(bytes).unwrap())
 }

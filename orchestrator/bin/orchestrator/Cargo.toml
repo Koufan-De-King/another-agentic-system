@@ -97,6 +97,7 @@ window-fake = ["surface-thread-tools", "dep:orch-window"]
 prompt-signer-static = ["dep:orch-prompt-signer-static"]
 
 [dependencies]
+orch-cell.workspace = true
 adam-host.workspace = true
 orch-config.workspace = true
 orch-log-filter.workspace = true

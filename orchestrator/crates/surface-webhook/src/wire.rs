@@ -1,6 +1,6 @@
 //! Reading a request as a machine route does: header text, and the whole body up to a limit.
 
-use std::sync::Mutex;
+use orch_cell::Cell;
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
@@ -95,7 +95,7 @@ pub(crate) async fn read_limited(
 pub(crate) struct RefusalLog {
     route: &'static str,
     window: Duration,
-    state: Mutex<Window>,
+    state: Cell<Window>,
 }
 
 #[derive(Debug, Default)]
@@ -110,18 +110,14 @@ impl RefusalLog {
         RefusalLog {
             route,
             window: Duration::from_secs(30),
-            state: Mutex::new(Window::default()),
+            state: Cell::new(Window::default()),
         }
     }
 
     /// Whether a refusal at `now` is the one to warn about, and how many were held back since
     /// the last warning.
     fn admit(&self, now: Instant) -> Option<u64> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match state.opened {
+        self.state.with(|state| match state.opened {
             Some(opened) if now.saturating_duration_since(opened) < self.window => {
                 state.suppressed += 1;
                 None
@@ -130,7 +126,7 @@ impl RefusalLog {
                 state.opened = Some(now);
                 Some(std::mem::take(&mut state.suppressed))
             }
-        }
+        })
     }
 
     /// Records a refusal and returns the answer for it.

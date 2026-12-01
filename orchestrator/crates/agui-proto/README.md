@@ -74,6 +74,9 @@ events:
 orch-agui-proto = { workspace = true, features = ["testkit"] }
 ```
 
+The feature pulls in `jsonschema` and `orch-cell` (ADR 0115: the compiled schema and validators are cached in `static`
+`tokio::sync::OnceCell`s, a leaf crate over tokio); the wire types themselves depend on nothing of the orchestrator.
+
 - `testkit::assert_conforms(&Event)` and
   `testkit::assert_input_conforms(&RunAgentInput)` serialise the value and
   validate it against the vendored schema (`#/$defs/Event`,

@@ -9,13 +9,14 @@ description = "The HTTP edge: proxy-identity auth, RFC 9457 problems, the resour
 readme = "README.md"
 
 [dependencies]
+orch-cell.workspace = true
 orch-core.workspace = true
 orch-app.workspace = true
 orch-ports.workspace = true
 orch-prompt-statement.workspace = true
 orch-svg-clean.workspace = true
 futures.workspace = true
-tokio = { workspace = true, features = ["time", "sync"] }
+tokio = { workspace = true, features = ["time"] }
 axum.workspace = true
 utoipa.workspace = true
 tower.workspace = true

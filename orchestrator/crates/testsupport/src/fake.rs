@@ -114,10 +114,11 @@
 //! task starts with a `Task` frame whose metadata records `{requested, revision}`, every event
 //! echoes that metadata, and an unknown release fails the task (never the default).
 
+use orch_cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use a2a::{
     A2AError, AgentCapabilities, AgentCard, AgentExtension, AgentInterface, Artifact,
@@ -599,58 +600,58 @@ impl Call {
 }
 
 struct Shared {
-    calls: Mutex<Vec<Call>>,
+    calls: Cell<Vec<Call>>,
     gate: Notify,
-    cancels: Mutex<HashMap<String, Arc<Notify>>>,
-    revisions: Mutex<HashMap<String, String>>,
+    cancels: Cell<HashMap<String, Arc<Notify>>>,
+    revisions: Cell<HashMap<String, String>>,
     /// Tasks waiting for the answer to an `ask`.
-    asking: Mutex<HashSet<String>>,
+    asking: Cell<HashSet<String>>,
     /// The tasks of `asking` that are waiting on a `steps-ask` (their answer ends its steps).
-    steps_asked: Mutex<HashSet<String>>,
+    steps_asked: Cell<HashSet<String>>,
     artifact_seq: AtomicU64,
     unauthorized: AtomicUsize,
-    rpcs: Mutex<HashMap<String, usize>>,
+    rpcs: Cell<HashMap<String, usize>>,
     /// The `A2A-Extensions` header values of each `SubscribeToTask` received, in order.
-    subscriptions: Mutex<Vec<Vec<String>>>,
+    subscriptions: Cell<Vec<Vec<String>>>,
     releases: Option<FakeReleases>,
     /// The A2UI extension URIs the card lists right now.
-    ui_extensions: Mutex<Vec<String>>,
+    ui_extensions: Cell<Vec<String>>,
     /// The URIs of the orchestrator's own extensions the card lists right now.
-    extensions: Mutex<Vec<String>>,
+    extensions: Cell<Vec<String>>,
     /// The inbox of each `steerable` task (`steer/v1`), from its start.
-    steering: Mutex<HashMap<String, SteerInbox>>,
+    steering: Cell<HashMap<String, SteerInbox>>,
     /// Whether the A2UI entries of the card say `acceptsInlineCatalogs: true` right now.
     accepts_inline_catalogs: AtomicBool,
     /// The `verify-*` script each context started with, so that its rework prompts (which do
     /// not repeat the word) run the same one.
-    verifying: Mutex<HashMap<String, String>>,
+    verifying: Cell<HashMap<String, String>>,
     /// The verifier script, when this agent plays the verifier.
     verifier: Option<VerifierScript>,
     /// `http://127.0.0.1:<port>`: what the `file-url` scripts point at.
     base_url: String,
     /// Every context a task of this agent has, assigned or named: what a strict agent
     /// ([`FakeAgentOptions::strict_contexts`]) knows.
-    contexts: Mutex<HashSet<String>>,
+    contexts: Cell<HashSet<String>>,
     /// Refuse a message that names a context no task of this agent has.
     strict_contexts: bool,
     /// The `params` of the card's `access-tier/v1` entry right now.
-    access_tier: Mutex<Option<Value>>,
+    access_tier: Cell<Option<Value>>,
     /// Further extensions the card lists ([`FakeAgentOptions::card_extensions`]).
     card_extensions: Vec<(String, Value)>,
     /// The `params` of the card's `child-sessions/v1` entry right now.
-    child_sessions: Mutex<Option<Value>>,
+    child_sessions: Cell<Option<Value>>,
     /// The parent says the events of its sessions.
     child_session_events: bool,
     /// Tell sessions to a request that did not activate the extension.
     child_sessions_leak: bool,
     /// The helper sessions the agent runs, in the order they were started.
-    sessions: Mutex<Vec<HelperSession>>,
+    sessions: Cell<Vec<HelperSession>>,
     /// The parent contexts whose `sessions` object is malformed (`child-sessions-bad`).
-    malformed: Mutex<HashSet<String>>,
+    malformed: Cell<HashSet<String>>,
     /// Counts every change of a round, so that what waits for one ending wakes.
     rounds: tokio::sync::watch::Sender<u64>,
     /// The `A2A-Extensions` header values of each RPC received, by method, in order.
-    rpc_extensions: Mutex<HashMap<String, Vec<Vec<String>>>>,
+    rpc_extensions: Cell<HashMap<String, Vec<Vec<String>>>>,
 }
 
 /// A helper the parent's model started (`child-sessions` scripts).
@@ -753,62 +754,67 @@ impl HelperSession {
 
 /// `{"sessions": [...]}` of the parent context `context`, or a malformed one.
 fn sessions_object(shared: &Shared, context: &str) -> Option<Value> {
-    if lock(&shared.malformed).contains(context) {
+    if shared.malformed.with(|state| state.contains(context)) {
         return Some(json!({"sessions": [{"session": "", "contextId": "k"}]}));
     }
-    let listed: Vec<Value> = lock(&shared.sessions)
-        .iter()
-        .filter(|s| s.parent_context == context)
-        .map(HelperSession::listed)
-        .collect();
+    let listed: Vec<Value> = shared.sessions.with(|state| {
+        state
+            .iter()
+            .filter(|s| s.parent_context == context)
+            .map(HelperSession::listed)
+            .collect()
+    });
     (!listed.is_empty()).then(|| json!({ "sessions": listed }))
 }
 
 /// A round task as `GetTask` and `SubscribeToTask` serve it, to a request that activated the
 /// extension: its own object, and its totals once it has ended.
 fn round_task(shared: &Shared, task_id: &str) -> Option<Task> {
-    let sessions = lock(&shared.sessions);
-    let (session, round) = sessions.iter().find_map(|s| {
-        s.rounds
-            .iter()
-            .find(|r| r.task_id == task_id)
-            .map(|r| (s, r))
-    })?;
-    let mut metadata = HashMap::from([(
-        orch_core::CHILD_SESSIONS_EXTENSION.to_owned(),
-        session.round_object(round),
-    )]);
-    if round.state != TaskState::Working {
-        metadata.insert(orch_core::USAGE_EXTENSION.to_owned(), helper_totals());
-    }
-    Some(Task {
-        id: round.task_id.clone(),
-        context_id: session.context_id.clone(),
-        status: TaskStatus {
-            state: round.state.clone(),
-            message: None,
-            timestamp: None,
-        },
-        artifacts: None,
-        history: None,
-        metadata: Some(metadata),
+    shared.sessions.with(|sessions| {
+        let (session, round) = sessions.iter().find_map(|s| {
+            s.rounds
+                .iter()
+                .find(|r| r.task_id == task_id)
+                .map(|r| (s, r))
+        })?;
+        let mut metadata = HashMap::from([(
+            orch_core::CHILD_SESSIONS_EXTENSION.to_owned(),
+            session.round_object(round),
+        )]);
+        if round.state != TaskState::Working {
+            metadata.insert(orch_core::USAGE_EXTENSION.to_owned(), helper_totals());
+        }
+        Some(Task {
+            id: round.task_id.clone(),
+            context_id: session.context_id.clone(),
+            status: TaskStatus {
+                state: round.state.clone(),
+                message: None,
+                timestamp: None,
+            },
+            artifacts: None,
+            history: None,
+            metadata: Some(metadata),
+        })
     })
 }
 
 /// A round of a session ended in `state`: a session that is not kept open closes with it.
 fn end_round(shared: &Shared, task_id: &str, state: TaskState) {
-    for session in lock(&shared.sessions).iter_mut() {
-        let mut ended = false;
-        for round in session.rounds.iter_mut().filter(|r| r.task_id == task_id) {
-            round.state = state.clone();
-            ended = true;
+    shared.sessions.with(|guard| {
+        for session in guard.iter_mut() {
+            let mut ended = false;
+            for round in session.rounds.iter_mut().filter(|r| r.task_id == task_id) {
+                round.state = state.clone();
+                ended = true;
+            }
+            // a session that is not kept open, or whose close was waiting, closes with its round
+            if ended && (!session.keep_open || session.closing) {
+                session.closed = true;
+                session.closing = false;
+            }
         }
-        // a session that is not kept open, or whose close was waiting, closes with its round
-        if ended && (!session.keep_open || session.closing) {
-            session.closed = true;
-            session.closing = false;
-        }
-    }
+    });
     shared.rounds.send_modify(|n| *n += 1);
 }
 
@@ -816,11 +822,13 @@ fn end_round(shared: &Shared, task_id: &str, state: TaskState) {
 async fn round_ended(shared: &Shared, task_id: &str) -> TaskState {
     let mut changes = shared.rounds.subscribe();
     loop {
-        let now = lock(&shared.sessions)
-            .iter()
-            .flat_map(|s| s.rounds.iter())
-            .find(|r| r.task_id == task_id)
-            .map(|r| r.state.clone());
+        let now = shared.sessions.with(|guard| {
+            guard
+                .iter()
+                .flat_map(|s| s.rounds.iter())
+                .find(|r| r.task_id == task_id)
+                .map(|r| r.state.clone())
+        });
         match now {
             Some(TaskState::Working) => {}
             Some(state) => return state,
@@ -838,10 +846,6 @@ struct SteerInbox {
     tx: mpsc::UnboundedSender<String>,
     rx: Option<mpsc::UnboundedReceiver<String>>,
     seen: HashSet<String>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A running fake agent. Dropping it stops the server.
@@ -946,35 +950,35 @@ impl FakeAgent {
         let listener = tokio::net::TcpListener::bind(bind).await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let shared = Arc::new(Shared {
-            calls: Mutex::new(Vec::new()),
+            calls: Cell::new(Vec::new()),
             gate: Notify::new(),
-            cancels: Mutex::new(HashMap::new()),
-            revisions: Mutex::new(HashMap::new()),
-            asking: Mutex::new(HashSet::new()),
-            steps_asked: Mutex::new(HashSet::new()),
+            cancels: Cell::new(HashMap::new()),
+            revisions: Cell::new(HashMap::new()),
+            asking: Cell::new(HashSet::new()),
+            steps_asked: Cell::new(HashSet::new()),
             artifact_seq: AtomicU64::new(0),
             unauthorized: AtomicUsize::new(0),
-            rpcs: Mutex::new(HashMap::new()),
-            subscriptions: Mutex::new(Vec::new()),
+            rpcs: Cell::new(HashMap::new()),
+            subscriptions: Cell::new(Vec::new()),
             releases: opts.releases.clone(),
-            ui_extensions: Mutex::new(opts.ui_extensions.clone()),
-            extensions: Mutex::new(opts.extensions.clone()),
-            steering: Mutex::new(HashMap::new()),
+            ui_extensions: Cell::new(opts.ui_extensions.clone()),
+            extensions: Cell::new(opts.extensions.clone()),
+            steering: Cell::new(HashMap::new()),
             accepts_inline_catalogs: AtomicBool::new(opts.accepts_inline_catalogs),
-            verifying: Mutex::new(HashMap::new()),
+            verifying: Cell::new(HashMap::new()),
             verifier: opts.verifier,
             base_url: base_url.clone(),
-            contexts: Mutex::new(HashSet::new()),
+            contexts: Cell::new(HashSet::new()),
             strict_contexts: opts.strict_contexts,
-            access_tier: Mutex::new(opts.access_tier.clone()),
+            access_tier: Cell::new(opts.access_tier.clone()),
             card_extensions: opts.card_extensions.clone(),
-            child_sessions: Mutex::new(opts.child_sessions.clone()),
+            child_sessions: Cell::new(opts.child_sessions.clone()),
             child_session_events: opts.child_session_events,
             child_sessions_leak: opts.child_sessions_leak,
-            sessions: Mutex::new(Vec::new()),
-            malformed: Mutex::new(HashSet::new()),
+            sessions: Cell::new(Vec::new()),
+            malformed: Cell::new(HashSet::new()),
             rounds: tokio::sync::watch::channel(0).0,
-            rpc_extensions: Mutex::new(HashMap::new()),
+            rpc_extensions: Cell::new(HashMap::new()),
         });
         let capabilities = AgentCapabilities {
             streaming: Some(true),
@@ -1042,7 +1046,7 @@ impl FakeAgent {
 
     /// Everything the executor saw, in order.
     pub fn calls(&self) -> Vec<Call> {
-        lock(&self.shared.calls).clone()
+        self.shared.calls.with(|state| state.clone())
     }
 
     /// The executed messages.
@@ -1063,25 +1067,29 @@ impl FakeAgent {
 
     /// Changes which A2UI extension URIs the card lists, from the next card request on.
     pub fn set_ui_extensions(&self, uris: &[&str]) {
-        *lock(&self.shared.ui_extensions) = uris.iter().map(|u| (*u).to_owned()).collect();
+        self.shared
+            .ui_extensions
+            .with(|state| *state = uris.iter().map(|u| (*u).to_owned()).collect());
     }
 
     /// Changes which extensions of the orchestrator's own the card lists, from the next card
     /// request on.
     pub fn set_extensions(&self, uris: &[&str]) {
-        *lock(&self.shared.extensions) = uris.iter().map(|u| (*u).to_owned()).collect();
+        self.shared
+            .extensions
+            .with(|state| *state = uris.iter().map(|u| (*u).to_owned()).collect());
     }
 
     /// Changes the `params` of the card's `access-tier/v1` entry (`None` removes the entry), from the
     /// next card request on.
     pub fn set_access_tier(&self, params: Option<Value>) {
-        *lock(&self.shared.access_tier) = params;
+        self.shared.access_tier.with(|state| *state = params);
     }
 
     /// Changes the `params` of the card's `child-sessions/v1` entry (`None` removes the entry),
     /// from the next card request on.
     pub fn set_child_sessions(&self, params: Option<Value>) {
-        *lock(&self.shared.child_sessions) = params;
+        self.shared.child_sessions.with(|state| *state = params);
     }
 
     /// Changes whether the A2UI entries of the card say `acceptsInlineCatalogs: true`, from the
@@ -1100,23 +1108,24 @@ impl FakeAgent {
     /// How often the RPC `method` (`send_streaming_message`, `subscribe_to_task`, `get_task`,
     /// `list_tasks`, `cancel_task`) was received (also when it was refused).
     pub fn rpc_count(&self, method: &str) -> usize {
-        lock(&self.shared.rpcs).get(method).copied().unwrap_or(0)
+        self.shared
+            .rpcs
+            .with(|state| state.get(method).copied().unwrap_or(0))
     }
 
     /// The `A2A-Extensions` header values of every `SubscribeToTask` received (a resubscribe), in
     /// order, one entry per call: what the orchestrator activated when it picked a task up again.
     pub fn subscription_extensions(&self) -> Vec<Vec<String>> {
-        lock(&self.shared.subscriptions).clone()
+        self.shared.subscriptions.with(|state| state.clone())
     }
 
     /// The `A2A-Extensions` header values of every `method` received (`send_streaming_message`,
     /// `subscribe_to_task`, `get_task`, `list_tasks`, `cancel_task`), in order, one entry per call:
     /// what the orchestrator activated on each.
     pub fn rpc_extensions(&self, method: &str) -> Vec<Vec<String>> {
-        lock(&self.shared.rpc_extensions)
-            .get(method)
-            .cloned()
-            .unwrap_or_default()
+        self.shared
+            .rpc_extensions
+            .with(|state| state.get(method).cloned().unwrap_or_default())
     }
 
     /// RPC requests refused by the bearer check.
@@ -1141,8 +1150,8 @@ struct LiveCard {
 impl a2a_server::agent_card::AgentCardProducer for LiveCard {
     fn card(&self) -> AgentCard {
         let mut card = self.base.clone();
-        let uris = lock(&self.shared.ui_extensions).clone();
-        let own = lock(&self.shared.extensions).clone();
+        let uris = self.shared.ui_extensions.with(|state| state.clone());
+        let own = self.shared.extensions.with(|state| state.clone());
         let accepts_inline = self.shared.accepts_inline_catalogs.load(Ordering::SeqCst);
         let extensions = card.capabilities.extensions.get_or_insert_with(Vec::new);
         extensions.extend(uris.into_iter().map(|uri| {
@@ -1166,19 +1175,21 @@ impl a2a_server::agent_card::AgentCardProducer for LiveCard {
             required: Some(false),
             params: None,
         }));
-        if let Some(params) = lock(&self.shared.access_tier).clone() {
-            extensions.push(AgentExtension {
-                uri: orch_core::ACCESS_TIER_EXTENSION.to_owned(),
-                description: Some(
-                    "Works under the access tier the person picks for each message.".to_owned(),
-                ),
-                required: Some(false),
-                params: match params {
-                    Value::Object(map) => Some(map.into_iter().collect()),
-                    _ => None,
-                },
-            });
-        }
+        self.shared.access_tier.with(|state| {
+            if let Some(params) = state.clone() {
+                extensions.push(AgentExtension {
+                    uri: orch_core::ACCESS_TIER_EXTENSION.to_owned(),
+                    description: Some(
+                        "Works under the access tier the person picks for each message.".to_owned(),
+                    ),
+                    required: Some(false),
+                    params: match params {
+                        Value::Object(map) => Some(map.into_iter().collect()),
+                        _ => None,
+                    },
+                });
+            }
+        });
         for (uri, params) in &self.shared.card_extensions {
             extensions.push(AgentExtension {
                 uri: uri.clone(),
@@ -1190,17 +1201,19 @@ impl a2a_server::agent_card::AgentCardProducer for LiveCard {
                 },
             });
         }
-        if let Some(params) = lock(&self.shared.child_sessions).clone() {
-            extensions.push(AgentExtension {
-                uri: orch_core::CHILD_SESSIONS_EXTENSION.to_owned(),
-                description: Some("Runs its helpers as sessions a client can open.".to_owned()),
-                required: Some(false),
-                params: match params {
-                    Value::Object(map) => Some(map.into_iter().collect()),
-                    _ => None,
-                },
-            });
-        }
+        self.shared.child_sessions.with(|state| {
+            if let Some(params) = state.clone() {
+                extensions.push(AgentExtension {
+                    uri: orch_core::CHILD_SESSIONS_EXTENSION.to_owned(),
+                    description: Some("Runs its helpers as sessions a client can open.".to_owned()),
+                    required: Some(false),
+                    params: match params {
+                        Value::Object(map) => Some(map.into_iter().collect()),
+                        _ => None,
+                    },
+                });
+            }
+        });
         if card
             .capabilities
             .extensions
@@ -1316,31 +1329,33 @@ impl Front {
         ) {
             return None;
         }
-        lock(&self.shared.calls).push(Call {
-            kind: CallKind::Steer,
-            task_id: task_id.clone(),
-            context_id: message.context_id.clone().unwrap_or_default(),
-            requested_context: message.context_id.clone().filter(|c| !c.is_empty()),
-            message_id: Some(message.message_id.clone()),
-            text: text_of(Some(message)),
-            parts: parts_of(Some(message)),
-            reference_task_ids: message.reference_task_ids.clone().unwrap_or_default(),
-            resuming: false,
-            extensions_header: params.get("a2a-extensions").cloned().unwrap_or_default(),
-            message_extensions: message.extensions.clone().unwrap_or_default(),
-            release: requested_release(Some(message)),
-            authorization: params.get("authorization").and_then(|v| v.first()).cloned(),
-            a2ui_capabilities: capabilities_of(Some(message)),
-            actions: a2ui_messages(Some(message)),
-            ui_catalog: ui_catalog_of(Some(message)),
-            inline_catalogs: inline_catalogs_of(Some(message)),
-            thread_tools: thread_tools_of(Some(message)),
-            mentions: mentions_of(Some(message)),
-            access_tier: access_tier_of(Some(message)),
-            message_metadata: metadata_of(Some(message)),
-            uploads: uploads_of(Some(message)),
-            child_sessions: child_sessions_of(Some(message)),
-            requested_task: message.task_id.clone().filter(|t| !t.is_empty()),
+        self.shared.calls.with(|state| {
+            state.push(Call {
+                kind: CallKind::Steer,
+                task_id: task_id.clone(),
+                context_id: message.context_id.clone().unwrap_or_default(),
+                requested_context: message.context_id.clone().filter(|c| !c.is_empty()),
+                message_id: Some(message.message_id.clone()),
+                text: text_of(Some(message)),
+                parts: parts_of(Some(message)),
+                reference_task_ids: message.reference_task_ids.clone().unwrap_or_default(),
+                resuming: false,
+                extensions_header: params.get("a2a-extensions").cloned().unwrap_or_default(),
+                message_extensions: message.extensions.clone().unwrap_or_default(),
+                release: requested_release(Some(message)),
+                authorization: params.get("authorization").and_then(|v| v.first()).cloned(),
+                a2ui_capabilities: capabilities_of(Some(message)),
+                actions: a2ui_messages(Some(message)),
+                ui_catalog: ui_catalog_of(Some(message)),
+                inline_catalogs: inline_catalogs_of(Some(message)),
+                thread_tools: thread_tools_of(Some(message)),
+                mentions: mentions_of(Some(message)),
+                access_tier: access_tier_of(Some(message)),
+                message_metadata: metadata_of(Some(message)),
+                uploads: uploads_of(Some(message)),
+                child_sessions: child_sessions_of(Some(message)),
+                requested_task: message.task_id.clone().filter(|t| !t.is_empty()),
+            })
         });
         if message.context_id.as_deref() != Some(stored.context_id.as_str()) {
             return Some(Err(A2AError::task_not_found(&task_id)));
@@ -1358,17 +1373,20 @@ impl Front {
                 "a message to a running task needs the steer/v1 extension",
             )));
         }
-        {
-            let mut inboxes = lock(&self.shared.steering);
+        let taken = self.shared.steering.with(|inboxes| {
             let Some(inbox) = inboxes.get_mut(&task_id) else {
-                return Some(Err(A2AError::unsupported_operation(
-                    "this task cannot take another step",
-                )));
+                return false;
             };
             // a repeat of a messageId is answered as the first time and read once
             if inbox.seen.insert(message.message_id.clone()) {
                 let _ = inbox.tx.send(text_of(Some(message)));
             }
+            true
+        });
+        if !taken {
+            return Some(Err(A2AError::unsupported_operation(
+                "this task cannot take another step",
+            )));
         }
         let mut task = stored;
         task.status.state = TaskState::Working;
@@ -1383,7 +1401,7 @@ impl Front {
             return Ok(());
         }
         match req.message.context_id.as_deref().filter(|c| !c.is_empty()) {
-            Some(context) if !lock(&self.shared.contexts).contains(context) => {
+            Some(context) if !self.shared.contexts.with(|state| state.contains(context)) => {
                 Err(A2AError::invalid_params(format!(
                     "context {context} was not created by this agent"
                 )))
@@ -1393,13 +1411,15 @@ impl Front {
     }
 
     fn seen(&self, method: &str, params: &ServiceParams) {
-        *lock(&self.shared.rpcs)
-            .entry(method.to_owned())
-            .or_insert(0) += 1;
-        lock(&self.shared.rpc_extensions)
-            .entry(method.to_owned())
-            .or_default()
-            .push(params.get("a2a-extensions").cloned().unwrap_or_default());
+        self.shared
+            .rpcs
+            .with(|state| *state.entry(method.to_owned()).or_insert(0) += 1);
+        self.shared.rpc_extensions.with(|state| {
+            state
+                .entry(method.to_owned())
+                .or_default()
+                .push(params.get("a2a-extensions").cloned().unwrap_or_default())
+        });
     }
 
     /// Puts the `sessions` object of the task's context on the task for a request that activated
@@ -1461,11 +1481,13 @@ fn round_stream(
         let state = round_ended(&shared, &task_id).await;
         emit(&tx, ctx.step(&work("completed"))).await?;
         let ended = round_task(&shared, &task_id)?;
-        let agent = lock(&shared.sessions)
-            .iter()
-            .find(|s| s.context_id == ctx.context_id)
-            .map(|s| s.agent.clone())
-            .unwrap_or_default();
+        let agent = shared.sessions.with(|state| {
+            state
+                .iter()
+                .find(|s| s.context_id == ctx.context_id)
+                .map(|s| s.agent.clone())
+                .unwrap_or_default()
+        });
         emit(
             &tx,
             ctx.message_named(&format!("{task_id}-said"), &format!("{agent}: done")),
@@ -1541,9 +1563,9 @@ impl RequestHandler for Front {
         {
             self.seen("list_tasks", params);
             let child = req.context_id.as_deref().is_some_and(|context| {
-                lock(&self.shared.sessions)
-                    .iter()
-                    .any(|s| s.context_id == context)
+                self.shared
+                    .sessions
+                    .with(|state| state.iter().any(|s| s.context_id == context))
             });
             if child && !activates_sessions(params) {
                 return Err(A2AError::invalid_params(
@@ -1584,8 +1606,9 @@ impl RequestHandler for Front {
         req: SubscribeToTaskRequest,
     ) -> Result<BoxStream<'static, Result<StreamResponse, A2AError>>, A2AError> {
         self.seen("subscribe_to_task", params);
-        lock(&self.shared.subscriptions)
-            .push(params.get("a2a-extensions").cloned().unwrap_or_default());
+        self.shared
+            .subscriptions
+            .with(|state| state.push(params.get("a2a-extensions").cloned().unwrap_or_default()));
         if !self.resubscribe {
             return Err(A2AError::unsupported_operation(
                 "this agent does not support resubscription",
@@ -2219,49 +2242,52 @@ async fn emit(
 
 impl Shared {
     fn record(&self, ctx: &ExecutorContext, kind: CallKind, resuming: bool) {
-        lock(&self.contexts).insert(ctx.context_id.clone());
+        self.contexts
+            .with(|state| state.insert(ctx.context_id.clone()));
         let header = |name: &str| ctx.service_params.get(name).cloned().unwrap_or_default();
-        lock(&self.calls).push(Call {
-            kind,
-            task_id: ctx.task_id.clone(),
-            context_id: ctx.context_id.clone(),
-            requested_context: ctx
-                .message
-                .as_ref()
-                .and_then(|m| m.context_id.clone())
-                .filter(|c| !c.is_empty()),
-            message_id: ctx.message.as_ref().map(|m| m.message_id.clone()),
-            text: text_of(ctx.message.as_ref()),
-            parts: parts_of(ctx.message.as_ref()),
-            reference_task_ids: ctx
-                .message
-                .as_ref()
-                .and_then(|m| m.reference_task_ids.clone())
-                .unwrap_or_default(),
-            resuming,
-            extensions_header: header("a2a-extensions"),
-            message_extensions: ctx
-                .message
-                .as_ref()
-                .and_then(|m| m.extensions.clone())
-                .unwrap_or_default(),
-            release: requested_release(ctx.message.as_ref()),
-            authorization: header("authorization").first().cloned(),
-            a2ui_capabilities: capabilities_of(ctx.message.as_ref()),
-            actions: a2ui_messages(ctx.message.as_ref()),
-            ui_catalog: ui_catalog_of(ctx.message.as_ref()),
-            inline_catalogs: inline_catalogs_of(ctx.message.as_ref()),
-            thread_tools: thread_tools_of(ctx.message.as_ref()),
-            mentions: mentions_of(ctx.message.as_ref()),
-            access_tier: access_tier_of(ctx.message.as_ref()),
-            message_metadata: metadata_of(ctx.message.as_ref()),
-            uploads: uploads_of(ctx.message.as_ref()),
-            child_sessions: child_sessions_of(ctx.message.as_ref()),
-            requested_task: ctx
-                .message
-                .as_ref()
-                .and_then(|m| m.task_id.clone())
-                .filter(|t| !t.is_empty()),
+        self.calls.with(|state| {
+            state.push(Call {
+                kind,
+                task_id: ctx.task_id.clone(),
+                context_id: ctx.context_id.clone(),
+                requested_context: ctx
+                    .message
+                    .as_ref()
+                    .and_then(|m| m.context_id.clone())
+                    .filter(|c| !c.is_empty()),
+                message_id: ctx.message.as_ref().map(|m| m.message_id.clone()),
+                text: text_of(ctx.message.as_ref()),
+                parts: parts_of(ctx.message.as_ref()),
+                reference_task_ids: ctx
+                    .message
+                    .as_ref()
+                    .and_then(|m| m.reference_task_ids.clone())
+                    .unwrap_or_default(),
+                resuming,
+                extensions_header: header("a2a-extensions"),
+                message_extensions: ctx
+                    .message
+                    .as_ref()
+                    .and_then(|m| m.extensions.clone())
+                    .unwrap_or_default(),
+                release: requested_release(ctx.message.as_ref()),
+                authorization: header("authorization").first().cloned(),
+                a2ui_capabilities: capabilities_of(ctx.message.as_ref()),
+                actions: a2ui_messages(ctx.message.as_ref()),
+                ui_catalog: ui_catalog_of(ctx.message.as_ref()),
+                inline_catalogs: inline_catalogs_of(ctx.message.as_ref()),
+                thread_tools: thread_tools_of(ctx.message.as_ref()),
+                mentions: mentions_of(ctx.message.as_ref()),
+                access_tier: access_tier_of(ctx.message.as_ref()),
+                message_metadata: metadata_of(ctx.message.as_ref()),
+                uploads: uploads_of(ctx.message.as_ref()),
+                child_sessions: child_sessions_of(ctx.message.as_ref()),
+                requested_task: ctx
+                    .message
+                    .as_ref()
+                    .and_then(|m| m.task_id.clone())
+                    .filter(|t| !t.is_empty()),
+            })
         });
     }
 
@@ -2271,16 +2297,17 @@ impl Shared {
         let Some(releases) = &self.releases else {
             return Ok(None);
         };
-        let mut known = lock(&self.revisions);
-        if let Some(rev) = known.get(task) {
-            return Ok(Some(rev.clone()));
-        }
-        let selector = release.unwrap_or(&releases.default_channel);
-        let rev = releases
-            .resolve(selector)
-            .ok_or_else(|| format!("unknown release: {selector}"))?;
-        known.insert(task.to_owned(), rev.clone());
-        Ok(Some(rev))
+        self.revisions.with(|known| {
+            if let Some(rev) = known.get(task) {
+                return Ok(Some(rev.clone()));
+            }
+            let selector = release.unwrap_or(&releases.default_channel);
+            let rev = releases
+                .resolve(selector)
+                .ok_or_else(|| format!("unknown release: {selector}"))?;
+            known.insert(task.to_owned(), rev.clone());
+            Ok(Some(rev))
+        })
     }
 
     fn next_artifact_id(&self) -> String {
@@ -2487,8 +2514,8 @@ async fn script(
     // The scripts read the message, not the conversation a fork's first task is told before it.
     let (recalled, text) = split_history(text);
     // The answer to an `ask` continues the `ask` script whatever it says.
-    let answering = resuming && lock(&shared.asking).remove(&ctx.task_id);
-    let steps_answer = answering && lock(&shared.steps_asked).remove(&ctx.task_id);
+    let answering = resuming && shared.asking.with(|state| state.remove(&ctx.task_id));
+    let steps_answer = answering && shared.steps_asked.with(|state| state.remove(&ctx.task_id));
     let reworking = !answering && text.starts_with(REWORK_PREFIX);
     let word = if steps_answer {
         "steps-answer".to_owned()
@@ -2496,16 +2523,17 @@ async fn script(
         "ask".to_owned()
     } else if reworking {
         // The gate sent the agent back: run the script this context started with.
-        lock(&shared.verifying)
-            .get(&ctx.context_id)
-            .cloned()
-            .unwrap_or_default()
+        shared
+            .verifying
+            .with(|state| state.get(&ctx.context_id).cloned().unwrap_or_default())
     } else {
         text.split_whitespace().next().unwrap_or("").to_owned()
     };
     let word = word.as_str();
     if word.starts_with("verify-") && !reworking {
-        lock(&shared.verifying).insert(ctx.context_id.clone(), word.to_owned());
+        shared
+            .verifying
+            .with(|state| state.insert(ctx.context_id.clone(), word.to_owned()));
     }
     let finish = |id: String, body: String| {
         let artifact = ctx.artifact(&id, "result", echo_parts(&body), false, None);
@@ -2514,9 +2542,11 @@ async fn script(
     match word {
         "fail" => emit(&tx, ctx.status(TaskState::Failed, Some("scripted failure"))).await?,
         "steerable" => {
-            let inbox = lock(&shared.steering)
-                .get_mut(&ctx.task_id)
-                .and_then(|inbox| inbox.rx.take());
+            let inbox = shared.steering.with(|state| {
+                state
+                    .get_mut(&ctx.task_id)
+                    .and_then(|inbox| inbox.rx.take())
+            });
             let Some(mut inbox) = inbox else {
                 return emit(&tx, ctx.status(TaskState::Failed, Some("no inbox"))).await;
             };
@@ -2581,7 +2611,9 @@ async fn script(
             emit(&tx, ctx.status(TaskState::Completed, None)).await?;
         }
         "auth" if !answering => {
-            lock(&shared.asking).insert(ctx.task_id.clone());
+            shared
+                .asking
+                .with(|state| state.insert(ctx.task_id.clone()));
             emit(&tx, ctx.status(TaskState::AuthRequired, Some("github"))).await?;
         }
         "messages" => {
@@ -2595,7 +2627,9 @@ async fn script(
             emit(&tx, done).await?;
         }
         "ui" if !answering => {
-            lock(&shared.asking).insert(ctx.task_id.clone());
+            shared
+                .asking
+                .with(|state| state.insert(ctx.task_id.clone()));
             let ops = surface_ops("s1");
             let ops = ops.as_array().cloned().unwrap_or_default();
             for op in ops {
@@ -2615,7 +2649,9 @@ async fn script(
             emit(&tx, ctx.status(TaskState::InputRequired, Some("Pick one"))).await?;
         }
         "choices" if !answering => {
-            lock(&shared.asking).insert(ctx.task_id.clone());
+            shared
+                .asking
+                .with(|state| state.insert(ctx.task_id.clone()));
             let ops = choices_ops("s1");
             let ops = ops.as_array().cloned().unwrap_or_default();
             for op in ops {
@@ -2750,7 +2786,9 @@ async fn script(
             emit(&tx, done).await?;
         }
         "ui-status" if !answering => {
-            lock(&shared.asking).insert(ctx.task_id.clone());
+            shared
+                .asking
+                .with(|state| state.insert(ctx.task_id.clone()));
             emit(
                 &tx,
                 ctx.status_with_ui(TaskState::InputRequired, "Which one?", surface_ops("s1")),
@@ -2976,8 +3014,12 @@ async fn script(
             emit(&tx, ctx.status(TaskState::Completed, Some("Done."))).await?;
         }
         "steps-ask" => {
-            lock(&shared.asking).insert(ctx.task_id.clone());
-            lock(&shared.steps_asked).insert(ctx.task_id.clone());
+            shared
+                .asking
+                .with(|state| state.insert(ctx.task_id.clone()));
+            shared
+                .steps_asked
+                .with(|state| state.insert(ctx.task_id.clone()));
             for report in [
                 StepSay {
                     id: "tool:c2",
@@ -3241,7 +3283,9 @@ async fn script(
             emit(&tx, ctx.status(TaskState::Completed, Some("Built."))).await?;
         }
         "ask" if !answering => {
-            lock(&shared.asking).insert(ctx.task_id.clone());
+            shared
+                .asking
+                .with(|state| state.insert(ctx.task_id.clone()));
             emit(
                 &tx,
                 ctx.status(TaskState::InputRequired, Some("Which branch?")),
@@ -3373,28 +3417,32 @@ async fn script(
             // a session is started only for a request that activated the extension: an agent
             // without the client's help runs its helper as a step and nothing more
             if ctx.sessions {
-                lock(&shared.sessions).push(HelperSession {
-                    session: session.clone(),
-                    context_id: format!("{}/s/{session}", ctx.context_id),
-                    parent_context: ctx.context_id.clone(),
-                    agent: helper.clone(),
-                    description: format!("{helper} for {}", ctx.task_id),
-                    keep_open: keep,
-                    closed: false,
-                    closing: close,
-                    rounds: vec![HelperRound {
-                        number: 1,
-                        task_id: session.clone(),
-                        state: TaskState::Working,
-                    }],
+                shared.sessions.with(|guard| {
+                    guard.push(HelperSession {
+                        session: session.clone(),
+                        context_id: format!("{}/s/{session}", ctx.context_id),
+                        parent_context: ctx.context_id.clone(),
+                        agent: helper.clone(),
+                        description: format!("{helper} for {}", ctx.task_id),
+                        keep_open: keep,
+                        closed: false,
+                        closing: close,
+                        rounds: vec![HelperRound {
+                            number: 1,
+                            task_id: session.clone(),
+                            state: TaskState::Working,
+                        }],
+                    })
                 });
                 shared.rounds.send_modify(|n| *n += 1);
             }
             let event = |name: &str| {
-                lock(&shared.sessions)
-                    .iter()
-                    .find(|s| s.session == session)
-                    .map(|s| s.event(name))
+                shared.sessions.with(|state| {
+                    state
+                        .iter()
+                        .find(|s| s.session == session)
+                        .map(|s| s.event(name))
+                })
             };
             let events = ctx.sessions && shared.child_session_events;
             if ctx.sessions
@@ -3459,24 +3507,26 @@ async fn script(
             let round = if !ctx.sessions {
                 None
             } else {
-                let mut sessions = lock(&shared.sessions);
-                sessions
-                    .iter_mut()
-                    .find(|s| {
-                        s.session == target
-                            && s.parent_context == ctx.context_id
-                            && s.state() != "closed"
-                    })
-                    .map(|session| {
-                        let number = u32::try_from(session.rounds.len() + 1).unwrap_or(u32::MAX);
-                        let task_id = format!("{}-r{number}", session.session);
-                        session.rounds.push(HelperRound {
-                            number,
-                            task_id: task_id.clone(),
-                            state: TaskState::Working,
-                        });
-                        task_id
-                    })
+                shared.sessions.with(|sessions| {
+                    sessions
+                        .iter_mut()
+                        .find(|s| {
+                            s.session == target
+                                && s.parent_context == ctx.context_id
+                                && s.state() != "closed"
+                        })
+                        .map(|session| {
+                            let number =
+                                u32::try_from(session.rounds.len() + 1).unwrap_or(u32::MAX);
+                            let task_id = format!("{}-r{number}", session.session);
+                            session.rounds.push(HelperRound {
+                                number,
+                                task_id: task_id.clone(),
+                                state: TaskState::Working,
+                            });
+                            task_id
+                        })
+                })
             };
             let Some(round) = round else {
                 return emit(
@@ -3487,10 +3537,12 @@ async fn script(
             };
             shared.rounds.send_modify(|n| *n += 1);
             let event = |name: &str| {
-                lock(&shared.sessions)
-                    .iter()
-                    .find(|s| s.session == target)
-                    .map(|s| s.event(name))
+                shared.sessions.with(|state| {
+                    state
+                        .iter()
+                        .find(|s| s.session == target)
+                        .map(|s| s.event(name))
+                })
             };
             let events = ctx.sessions && shared.child_session_events;
             if ctx.sessions
@@ -3514,7 +3566,9 @@ async fn script(
         }
         // a malformed `sessions` object: the orchestrator drops it and counts it
         "child-sessions-bad" => {
-            lock(&shared.malformed).insert(ctx.context_id.clone());
+            shared
+                .malformed
+                .with(|state| state.insert(ctx.context_id.clone()));
             if ctx.sessions
                 && let Some(listing) = sessions_object(&shared, &ctx.context_id)
             {
@@ -3584,11 +3638,13 @@ fn tier_say(shared: &Shared, ctx: &ExecutorContext) -> TierSay {
     let Some(tier) = named else {
         return TierSay::Refuse("refused: the message names no tier".to_owned());
     };
-    let honours = lock(&shared.access_tier)
-        .as_ref()
-        .and_then(orch_core::TierOffer::from_params)
-        .zip(orch_core::AccessTier::parse(&tier))
-        .is_some_and(|(offer, tier)| offer.honours(tier));
+    let honours = shared.access_tier.with(|state| {
+        state
+            .as_ref()
+            .and_then(orch_core::TierOffer::from_params)
+            .zip(orch_core::AccessTier::parse(&tier))
+            .is_some_and(|(offer, tier)| offer.honours(tier))
+    });
     if honours {
         TierSay::Echo(tier)
     } else {
@@ -3622,19 +3678,23 @@ impl AgentExecutor for Executor {
                 .as_ref()
                 .is_none_or(|t| t.status.state == TaskState::Submitted);
         let cancel = Arc::new(Notify::new());
-        lock(&shared.cancels).insert(task_id.clone(), Arc::clone(&cancel));
+        shared
+            .cancels
+            .with(|state| state.insert(task_id.clone(), Arc::clone(&cancel)));
         // a steerable task has its inbox from the moment it exists, so a steer sent as soon as the
         // orchestrator sees the task working is read
         if starts && text.split_whitespace().next() == Some("steerable") {
             let (tx, rx) = mpsc::unbounded_channel();
-            lock(&shared.steering).insert(
-                task_id.clone(),
-                SteerInbox {
-                    tx,
-                    rx: Some(rx),
-                    seen: HashSet::new(),
-                },
-            );
+            shared.steering.with(|state| {
+                state.insert(
+                    task_id.clone(),
+                    SteerInbox {
+                        tx,
+                        rx: Some(rx),
+                        seen: HashSet::new(),
+                    },
+                )
+            });
         }
         let user_message = ctx.message.clone();
         let grant = thread_tools_of(ctx.message.as_ref());
@@ -3733,16 +3793,18 @@ impl AgentExecutor for Executor {
                 }
             };
             let _ = outcome.await;
-            lock(&shared.cancels).remove(&task_id);
+            shared.cancels.with(|state| state.remove(&task_id));
         });
         Box::pin(ReceiverStream::new(rx))
     }
 
     fn cancel(&self, ctx: ExecutorContext) -> BoxStream<'static, Result<StreamResponse, A2AError>> {
         self.0.record(&ctx, CallKind::Cancel, false);
-        if let Some(n) = lock(&self.0.cancels).remove(&ctx.task_id) {
-            n.notify_one();
-        }
+        self.0.cancels.with(|state| {
+            if let Some(n) = state.remove(&ctx.task_id) {
+                n.notify_one();
+            }
+        });
         let (task_id, context_id) = ctx.task_info();
         let metadata = self
             .0

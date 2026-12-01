@@ -4,8 +4,8 @@
 //! fake would be a check that checks nothing.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::future::Future;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -41,7 +41,7 @@ struct Entry {
 
 struct Fake {
     how: Break,
-    agents: Mutex<Vec<Entry>>,
+    agents: Cell<Vec<Entry>>,
     delay_ms: AtomicU64,
 }
 
@@ -49,7 +49,7 @@ impl Fake {
     fn new(how: Break) -> Self {
         Fake {
             how,
-            agents: Mutex::default(),
+            agents: Cell::default(),
             delay_ms: AtomicU64::new(0),
         }
     }
@@ -66,32 +66,38 @@ impl Fake {
     /// Reads the clock: an agent coming up whose instant has come is ready.
     fn settle(&self) {
         let now = Instant::now();
-        for a in self.agents.lock().unwrap().iter_mut() {
-            if a.state == AgentState::Saving && a.ready_at.is_some_and(|at| at <= now) {
-                a.state = AgentState::Ready;
-                a.ready_at = None;
+        self.agents.with(|guard| {
+            for a in guard.iter_mut() {
+                if a.state == AgentState::Saving && a.ready_at.is_some_and(|at| at <= now) {
+                    a.state = AgentState::Ready;
+                    a.ready_at = None;
+                }
             }
-        }
+        });
     }
 
     fn set(&self, owner: &AgentOwner, kind: AgentKind, state: AgentState) {
-        for a in self.agents.lock().unwrap().iter_mut() {
-            if a.owner == *owner && a.kind == kind {
-                a.state = state;
-                a.ready_at = None;
+        self.agents.with(|guard| {
+            for a in guard.iter_mut() {
+                if a.owner == *owner && a.kind == kind {
+                    a.state = state;
+                    a.ready_at = None;
+                }
             }
-        }
+        });
     }
 
     /// The agent is coming up: ready at the instant `delay` from now, when the clock says so.
     fn start(&self, owner: &AgentOwner, kind: AgentKind) -> Instant {
         let at = Instant::now() + self.delay();
-        for a in self.agents.lock().unwrap().iter_mut() {
-            if a.owner == *owner && a.kind == kind {
-                a.state = AgentState::Saving;
-                a.ready_at = self.by_the_clock().then_some(at);
+        self.agents.with(|guard| {
+            for a in guard.iter_mut() {
+                if a.owner == *owner && a.kind == kind {
+                    a.state = AgentState::Saving;
+                    a.ready_at = self.by_the_clock().then_some(at);
+                }
             }
-        }
+        });
         at
     }
 
@@ -111,36 +117,38 @@ impl AgentProvisioner for Fake {
         _account: &AccountId,
     ) -> Result<ProvisionedAgent, ProvisionError> {
         self.settle();
-        let found = self
-            .agents
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|a| a.owner == *owner && a.kind == kind)
-            .map(|a| (a.state, a.ready_at));
+        let found = self.agents.with(|guard| {
+            guard
+                .iter()
+                .find(|a| a.owner == *owner && a.kind == kind)
+                .map(|a| (a.state, a.ready_at))
+        });
         match found {
             None => {
                 if self.how == Break::CreatesTwiceOnConcurrentFirstCalls {
                     // The check and the making are apart: both calls see "none".
                     tokio::time::sleep(self.delay()).await;
-                    self.agents.lock().unwrap().push(Entry {
-                        owner: owner.clone(),
-                        kind,
-                        state: AgentState::Ready,
-                        ready_at: None,
+                    self.agents.with(|guard| {
+                        guard.push(Entry {
+                            owner: owner.clone(),
+                            kind,
+                            state: AgentState::Ready,
+                            ready_at: None,
+                        })
                     });
                 } else {
                     // Check and make together, then the wait.
                     {
-                        let mut agents = self.agents.lock().unwrap();
-                        if !agents.iter().any(|a| a.owner == *owner && a.kind == kind) {
-                            agents.push(Entry {
-                                owner: owner.clone(),
-                                kind,
-                                state: AgentState::Saving,
-                                ready_at: None,
-                            });
-                        }
+                        self.agents.with(|agents| {
+                            if !agents.iter().any(|a| a.owner == *owner && a.kind == kind) {
+                                agents.push(Entry {
+                                    owner: owner.clone(),
+                                    kind,
+                                    state: AgentState::Saving,
+                                    ready_at: None,
+                                });
+                            }
+                        })
                     }
                     let at = self.start(owner, kind);
                     tokio::time::sleep_until(at).await;
@@ -172,13 +180,12 @@ impl AgentProvisioner for Fake {
         kind: AgentKind,
     ) -> Result<Option<AgentState>, ProvisionError> {
         self.settle();
-        Ok(self
-            .agents
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|a| a.owner == *owner && a.kind == kind)
-            .map(|a| a.state))
+        Ok(self.agents.with(|guard| {
+            guard
+                .iter()
+                .find(|a| a.owner == *owner && a.kind == kind)
+                .map(|a| a.state)
+        }))
     }
 
     async fn suspend(
@@ -187,21 +194,21 @@ impl AgentProvisioner for Fake {
         kind: AgentKind,
         _account: &AccountId,
     ) -> Result<(), ProvisionError> {
-        for a in self.agents.lock().unwrap().iter_mut() {
-            let mine = a.owner == *owner && a.kind == kind;
-            if mine || (self.how == Break::SuspendsAnotherOwner && a.kind == kind) {
-                a.state = AgentState::Suspended;
-                a.ready_at = None;
+        self.agents.with(|guard| {
+            for a in guard.iter_mut() {
+                let mine = a.owner == *owner && a.kind == kind;
+                if mine || (self.how == Break::SuspendsAnotherOwner && a.kind == kind) {
+                    a.state = AgentState::Suspended;
+                    a.ready_at = None;
+                }
             }
-        }
+        });
         Ok(())
     }
 
     async fn delete(&self, owner: &AgentOwner, kind: AgentKind) -> Result<(), ProvisionError> {
         self.agents
-            .lock()
-            .unwrap()
-            .retain(|a| !(a.owner == *owner && a.kind == kind));
+            .with(|state| state.retain(|a| !(a.owner == *owner && a.kind == kind)));
         Ok(())
     }
 }
@@ -214,7 +221,7 @@ impl kit::ProvisionerFixture for Fixture {
         &self.0
     }
     fn agent_count(&self) -> usize {
-        self.0.agents.lock().unwrap().len()
+        self.0.agents.with(|state| state.len())
     }
     fn set_ready_delay(&self, delay: Duration) {
         self.0
@@ -242,7 +249,6 @@ async fn the_control_fake_passes_every_case() {
     kit::two_first_calls_at_once_make_one_agent(fixture(b)).await;
     kit::a_second_call_makes_nothing_more(fixture(b)).await;
     kit::a_suspended_agent_is_resumed_and_the_call_waits_for_ready(fixture(b)).await;
-    kit::a_kind_has_its_own_agent(fixture(b)).await;
     kit::another_owners_agent_is_never_touched(fixture(b)).await;
     kit::state_never_makes_an_agent(fixture(b)).await;
     kit::suspend_and_delete_of_an_absent_agent_change_nothing(fixture(b)).await;

@@ -11,8 +11,6 @@
 //! contract says), never bytes and never code points, and a snippet's edges are word edges, so no
 //! surrogate pair is ever split.
 
-use std::sync::LazyLock;
-
 use regex::Regex;
 use serde::Serialize;
 use unicode_normalization::UnicodeNormalization;
@@ -56,35 +54,36 @@ pub const FOLD_VERSION: i32 = 1;
 /// a long thread is not the one that indexes all of it under the thread's lock.
 pub const COMMIT_CATCH_UP_EVENTS: i64 = 500;
 
-/// `[\p{L}\p{M}\p{N}]+`: a word.
+// The patterns are per-thread values, not process-wide statics: a `LazyLock` is a lock of `std`'s and this crate has
+// no async runtime to take another (ADR 0115). A thread compiles each pattern once, on first use.
+thread_local! {
+    /// `[\p{L}\p{M}\p{N}]+`: a word.
+    static WORD: Regex = pattern(r"[\p{L}\p{M}\p{N}]+");
+    /// A mark.
+    static MARK: Regex = pattern(r"\p{M}");
+    /// What is neither a letter nor a number.
+    static NOT_KEY: Regex = pattern(r"[^\p{L}\p{N}]");
+    /// A key: letters and numbers, and nothing else.
+    static KEY: Regex = pattern(r"^[\p{L}\p{N}]+$");
+}
+
 #[allow(clippy::expect_used)] // a constant pattern, proven by every test of this module
-static WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[\p{L}\p{M}\p{N}]+").expect("the word pattern is valid"));
-/// A mark.
-#[allow(clippy::expect_used)] // a constant pattern, proven by every test of this module
-static MARK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\p{M}").expect("the mark pattern is valid"));
-/// What is neither a letter nor a number.
-#[allow(clippy::expect_used)] // a constant pattern, proven by every test of this module
-static NOT_KEY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}]").expect("the key pattern is valid"));
-/// A key: letters and numbers, and nothing else.
-#[allow(clippy::expect_used)] // a constant pattern, proven by every test of this module
-static KEY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[\p{L}\p{N}]+$").expect("the key pattern is valid"));
+fn pattern(source: &str) -> Regex {
+    Regex::new(source).expect("the pattern is valid")
+}
 
 /// The key of one word: NFKD, no marks, lower case, `œ` `æ` `ß` spelled out, the final sigma made a
 /// sigma, and nothing that is not a letter or a number. `""` when nothing is left. No length limit.
 pub fn fold(word: &str) -> String {
     let decomposed: String = word.nfkd().collect();
-    let unmarked = MARK.replace_all(&decomposed, "");
+    let unmarked = MARK.with(|mark| mark.replace_all(&decomposed, "").into_owned());
     let lower = unmarked
         .to_lowercase()
         .replace('œ', "oe")
         .replace('æ', "ae")
         .replace('ß', "ss")
         .replace('ς', "σ");
-    NOT_KEY.replace_all(&lower, "").into_owned()
+    NOT_KEY.with(|not_key| not_key.replace_all(&lower, "").into_owned())
 }
 
 /// One word of a text, with where it is.
@@ -119,27 +118,29 @@ fn locate(text: &str) -> (Vec<Located>, bool) {
     let mut more = false;
     let mut at_byte = 0;
     let mut at_unit = 0;
-    for m in WORD.find_iter(text) {
-        if out.len() == MAX_WORDS {
-            more = true;
-            break;
+    WORD.with(|word| {
+        for m in word.find_iter(text) {
+            if out.len() == MAX_WORDS {
+                more = true;
+                break;
+            }
+            at_unit += text[at_byte..m.start()].encode_utf16().count();
+            let len = m.as_str().encode_utf16().count();
+            let key = fold(m.as_str());
+            let key = (!key.is_empty() && key.chars().count() <= MAX_KEY).then_some(key);
+            out.push(Located {
+                word: Word {
+                    start: at_unit,
+                    end: at_unit + len,
+                    key,
+                },
+                byte_start: m.start(),
+                byte_end: m.end(),
+            });
+            at_unit += len;
+            at_byte = m.end();
         }
-        at_unit += text[at_byte..m.start()].encode_utf16().count();
-        let len = m.as_str().encode_utf16().count();
-        let key = fold(m.as_str());
-        let key = (!key.is_empty() && key.chars().count() <= MAX_KEY).then_some(key);
-        out.push(Located {
-            word: Word {
-                start: at_unit,
-                end: at_unit + len,
-                key,
-            },
-            byte_start: m.start(),
-            byte_end: m.end(),
-        });
-        at_unit += len;
-        at_byte = m.end();
-    }
+    });
     (out, more)
 }
 
@@ -213,16 +214,18 @@ impl SearchTerms {
             return Err(QueryError::TooLong);
         }
         let mut terms: Vec<String> = Vec::new();
-        for m in WORD.find_iter(trimmed) {
-            let key: String = fold(m.as_str()).chars().take(MAX_KEY).collect();
-            if key.chars().count() < MIN_TERM || terms.contains(&key) {
-                continue;
+        WORD.with(|word| {
+            for m in word.find_iter(trimmed) {
+                let key: String = fold(m.as_str()).chars().take(MAX_KEY).collect();
+                if key.chars().count() < MIN_TERM || terms.contains(&key) {
+                    continue;
+                }
+                terms.push(key);
+                if terms.len() == MAX_TERMS {
+                    break;
+                }
             }
-            terms.push(key);
-            if terms.len() == MAX_TERMS {
-                break;
-            }
-        }
+        });
         Ok(SearchTerms(terms))
     }
 
@@ -240,7 +243,7 @@ impl SearchTerms {
             if !(MIN_TERM..=MAX_KEY).contains(&n) {
                 return Err(NotATerm("a term has a bad length"));
             }
-            if !KEY.is_match(key) {
+            if !KEY.with(|k| k.is_match(key)) {
                 return Err(NotATerm("a term is not made of letters and numbers"));
             }
         }

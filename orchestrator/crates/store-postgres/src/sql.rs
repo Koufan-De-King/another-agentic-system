@@ -968,16 +968,14 @@ mod tests {
         let Ok(runtime) = runtime else {
             panic!("no runtime");
         };
-        let tries = std::sync::Mutex::new(Vec::new());
+        let tries = orch_cell::Cell::new(Vec::new());
         let start = tokio::time::Instant::now();
         let outcome: Result<(), Retried<()>> = runtime.block_on(async {
             let tries = &tries;
             retrying(
                 Duration::from_millis(500),
                 || async move {
-                    if let Ok(mut tries) = tries.lock() {
-                        tries.push(start.elapsed());
-                    }
+                    tries.with(|tries| tries.push(start.elapsed()));
                     Err(())
                 },
                 |_| true,
@@ -985,7 +983,7 @@ mod tests {
             .await
         });
         assert!(matches!(outcome, Err(Retried::Failed(()))));
-        let tries = tries.into_inner().unwrap_or_default();
+        let tries = tries.take();
         let gaps: Vec<u128> = tries
             .windows(2)
             .map(|w| ((w[1] - w[0]).as_micros() + 500) / 1000)

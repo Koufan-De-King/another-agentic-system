@@ -20,7 +20,8 @@
 
 mod support;
 
-use std::sync::{Arc, Mutex};
+use orch_cell::Cell;
+use std::sync::Arc;
 use std::time::Duration;
 
 use orch_ports::{EgressPolicy, HostPattern, SecretServer, SecretStore, UserToolServerId};
@@ -43,17 +44,17 @@ const LEAKED: &str = "SENTINEL-leaked-1b9d03e6f2";
 const SECRETS: [&str; 4] = [BEARER, KEY, REFUSED, LEAKED];
 
 #[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
+struct Captured(Arc<Cell<Vec<u8>>>);
 
 impl Captured {
     fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        String::from_utf8(self.0.with(|state| state.clone())).unwrap()
     }
 }
 
 impl std::io::Write for Captured {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0.with(|state| state.extend_from_slice(buf));
         Ok(buf.len())
     }
 
@@ -109,16 +110,13 @@ async fn a_secret_lent_for_a_call_is_in_the_request_to_the_server_and_nowhere_el
     let rig = WireRig::start(policy.clone(), McpToolClient::guarded(policy).unwrap()).await;
 
     // everything the person's client and the agent's client saw
-    let seen = Mutex::new(String::new());
+    let seen = Cell::new(String::new());
     let note =
-        |what: &str, text: &str| seen.lock().unwrap().push_str(&format!("[{what}] {text}\n"));
+        |what: &str, text: &str| seen.with(|state| state.push_str(&format!("[{what}] {text}\n")));
     // what the person is shown of their own servers, URLs included: a person's URL is theirs
-    let own_views = Mutex::new(String::new());
+    let own_views = Cell::new(String::new());
     let own = |what: &str, text: &str| {
-        own_views
-            .lock()
-            .unwrap()
-            .push_str(&format!("[{what}] {text}\n"));
+        own_views.with(|state| state.push_str(&format!("[{what}] {text}\n")));
     };
 
     // the person adds the servers, with the secrets in the request bodies, as the web does
@@ -306,9 +304,9 @@ async fn a_secret_lent_for_a_call_is_in_the_request_to_the_server_and_nowhere_el
         logs.contains("a server of a person's") && logs.contains("needs_reauth"),
         "the relay logged nothing about the server that refused:\n{logs}"
     );
-    let outputs = seen.lock().unwrap().clone();
+    let outputs = seen.with(|state| state.clone());
     // the person is shown their own URL, path included (the control), and nothing else shows it
-    assert!(own_views.lock().unwrap().contains(IN_PATH));
+    assert!(own_views.with(|state| state.contains(IN_PATH)));
     assert!(
         !outputs.contains(IN_PATH),
         "the path of a URL is in what the client and the agent saw"

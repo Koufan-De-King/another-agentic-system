@@ -317,14 +317,13 @@ An **agent is refused its own run's lease** too (ADR 0084 decision 2, amended 20
 binding names the agent, it does not authorise it, so a reachable agent holds no key. The lease value and the `accountId` beside it are
 written to the response and to nothing else — no log line, no error, no `Debug` holds either.
 
-`SharedTokens` is today's `RunCallerAuth`: one bearer token for the orchestrator, one for the
-injector (`with_injector`), one for the operator's meter (`with_meter`) and one per agent, from the deployment's configuration, compared by
-SHA-256 digest. The meter's token reads an account and nothing else; the injector's token reads a lease and does nothing else: binding or unbinding
-with it is `403 not_allowed`, as it is for an agent. S9 replaces it with a TokenReview
-of the service-account token, or mTLS (ADR 0084 decision 5); the routes do not change. There is **no
-entry in `docs/api/chat-api.yaml`**, and `tests/run_routes.rs` holds that, the README's table, the
-wrong-caller and cross-run refusals, the deleted and expired cases, the lease bound, the conflict and
-the door's refusals.
+`SharedTokens` is today's `RunCallerAuth`. It holds one bearer token for the orchestrator and one for the injector (`with_injector`, the file's `server.internal.injector`).
+It holds one for the operator's meter (`with_meter`) and one per agent.
+The deployment's configuration gives them, and they are compared by SHA-256 digest.
+The meter's token reads an account and nothing else. The injector's token reads a lease and does nothing else: binding or unbinding with it is `403 not_allowed`, as it is for an agent.
+S9 replaces it with a TokenReview of the service-account token, or mTLS (ADR 0084 decision 5). The routes do not change.
+There is **no entry in `docs/api/chat-api.yaml`**.
+`tests/run_routes.rs` holds that, the README's table, the wrong-caller and cross-run refusals, the deleted and expired cases, the lease bound, the conflict and the door's refusals.
 
 **The binary serves them** (card ANR-578): when the configuration's `server.internal` is set and the
 process serves routes, `boot` binds that listener and mounts `orch_credential_broker::router` on it —

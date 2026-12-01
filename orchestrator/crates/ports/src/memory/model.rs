@@ -1,7 +1,8 @@
 //! A scripted model: answers a test says it will give, in order, and remembers what it was asked.
 
+use orch_cell::Cell;
 use std::collections::{BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::{ChatModel, ChatRequest, ModelError};
@@ -39,7 +40,7 @@ struct Inner {
 /// test keeps one to script and read while the application holds another.
 #[derive(Debug, Clone)]
 pub struct ScriptedModel {
-    inner: Arc<Mutex<Inner>>,
+    inner: Arc<Cell<Inner>>,
 }
 
 impl Default for ScriptedModel {
@@ -53,7 +54,7 @@ impl ScriptedModel {
     /// A model that does `otherwise` once its script has run out.
     pub fn new(otherwise: ModelStep) -> Self {
         ScriptedModel {
-            inner: Arc::new(Mutex::new(Inner {
+            inner: Arc::new(Cell::new(Inner {
                 endpoints: None,
                 steps: VecDeque::new(),
                 otherwise,
@@ -67,17 +68,14 @@ impl ScriptedModel {
     /// recorded. Without this it holds every name.
     #[must_use]
     pub fn with_endpoints<'a>(self, names: impl IntoIterator<Item = &'a str>) -> Self {
-        self.lock().endpoints = Some(names.into_iter().map(str::to_owned).collect());
+        self.inner
+            .with(|state| state.endpoints = Some(names.into_iter().map(str::to_owned).collect()));
         self
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The next question gets `step` (after the ones already scripted).
     pub fn then(&self, step: ModelStep) -> &Self {
-        self.lock().steps.push_back(step);
+        self.inner.with(|state| state.steps.push_back(step));
         self
     }
 
@@ -88,14 +86,13 @@ impl ScriptedModel {
 
     /// Every question the model was asked, oldest first.
     pub fn calls(&self) -> Vec<ChatRequest> {
-        self.lock().calls.clone()
+        self.inner.with(|state| state.calls.clone())
     }
 }
 
 impl ChatModel for ScriptedModel {
     async fn complete(&self, request: &ChatRequest) -> Result<String, ModelError> {
-        let step = {
-            let mut inner = self.lock();
+        let step = self.inner.with(|inner| {
             if inner
                 .endpoints
                 .as_ref()
@@ -104,11 +101,11 @@ impl ChatModel for ScriptedModel {
                 return Err(ModelError::NotConfigured);
             }
             inner.calls.push(request.clone());
-            inner
+            Ok(inner
                 .steps
                 .pop_front()
-                .unwrap_or_else(|| inner.otherwise.clone())
-        };
+                .unwrap_or_else(|| inner.otherwise.clone()))
+        })?;
         match step {
             ModelStep::Answer(text) => Ok(text),
             ModelStep::Unreachable => Err(ModelError::unreachable("scripted outage")),

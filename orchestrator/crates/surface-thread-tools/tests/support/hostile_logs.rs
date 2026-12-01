@@ -9,7 +9,8 @@
 //! wanted, and a subscriber of one thread misses a site another thread met first.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
-use std::sync::{Arc, Mutex};
+use orch_cell::Cell;
+use std::sync::Arc;
 
 use orch_ports::EgressPolicy;
 use orch_testsupport::{HostileOptions, HostileToolServer};
@@ -26,11 +27,11 @@ pub const BEARER: &str = "SENTINEL-bearer-7d41c09e5b";
 pub const IN_PATH: &str = "SENTINEL-in-the-path-a83f6e1d02";
 
 #[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
+struct Captured(Arc<Cell<Vec<u8>>>);
 
 impl std::io::Write for Captured {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0.with(|state| state.extend_from_slice(buf));
         Ok(buf.len())
     }
 
@@ -114,7 +115,7 @@ pub async fn run(rust_log: Option<&str>) -> Run {
             && asked.iter().any(|a| a == "POST tools/call"),
         "{asked:?}"
     );
-    let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let logs = String::from_utf8(captured.0.with(|state| state.clone())).unwrap();
     assert!(
         logs.contains("the canary"),
         "the capture does not see what is logged"

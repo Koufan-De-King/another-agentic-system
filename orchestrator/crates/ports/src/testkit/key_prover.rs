@@ -5,9 +5,8 @@
 //! It keeps the provider and the **length** of the key, never the bytes: a test asserts that the
 //! material reached the vault, not that the double held it.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
-
 use crate::{KeyProofError, KeyProver, KeyProvider, SecretMaterial};
+use orch_cell::Cell;
 
 /// One call the fake was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +22,7 @@ type Verdict = Box<dyn Fn(KeyProvider, &SecretMaterial) -> Result<(), KeyProofEr
 
 /// A [`KeyProver`] whose verdict the test chose.
 pub struct FakeKeyProver {
-    calls: Mutex<Vec<ProvedCall>>,
+    calls: Cell<Vec<ProvedCall>>,
     verdict: Verdict,
 }
 
@@ -44,7 +43,7 @@ impl FakeKeyProver {
         + 'static,
     ) -> Self {
         FakeKeyProver {
-            calls: Mutex::new(Vec::new()),
+            calls: Cell::new(Vec::new()),
             verdict: Box::new(verdict),
         }
     }
@@ -66,16 +65,12 @@ impl FakeKeyProver {
 
     /// Every call it was given, oldest first.
     pub fn calls(&self) -> Vec<ProvedCall> {
-        self.recorded().clone()
+        self.calls.with(|state| state.clone())
     }
 
     /// How many calls it was given.
     pub fn count(&self) -> usize {
-        self.recorded().len()
-    }
-
-    fn recorded(&self) -> MutexGuard<'_, Vec<ProvedCall>> {
-        self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+        self.calls.with(|state| state.len())
     }
 }
 
@@ -85,9 +80,11 @@ impl KeyProver for FakeKeyProver {
         provider: KeyProvider,
         key: &SecretMaterial,
     ) -> Result<(), KeyProofError> {
-        self.recorded().push(ProvedCall {
-            provider,
-            len: key.len(),
+        self.calls.with(|state| {
+            state.push(ProvedCall {
+                provider,
+                len: key.len(),
+            })
         });
         (self.verdict)(provider, key)
     }

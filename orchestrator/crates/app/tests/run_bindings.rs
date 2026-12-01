@@ -7,8 +7,9 @@
 
 mod support;
 
+use orch_cell::Cell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use jiff::SignedDuration;
 use orch_app::{Creation, Dispatcher, DispatcherConfig, Inbound, NewThread};
@@ -31,14 +32,14 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Default)]
 struct Broker {
     leases: Arc<MemoryRunLeases>,
-    binds: Arc<Mutex<Vec<RunBinding>>>,
+    binds: Arc<Cell<Vec<RunBinding>>>,
     /// What the broker answered each bind, in order: `Err(Conflict)` is the `409`.
-    outcomes: Arc<Mutex<Vec<Result<(), RunBindingError>>>>,
-    unbinds: Arc<Mutex<Vec<RunId>>>,
+    outcomes: Arc<Cell<Vec<Result<(), RunBindingError>>>>,
+    unbinds: Arc<Cell<Vec<RunId>>>,
     /// The store's view of the thread at the moment of the bind: how far its log had come.
-    bind_seqs: Arc<Mutex<Vec<i64>>>,
+    bind_seqs: Arc<Cell<Vec<i64>>>,
     /// Where to look the thread up when a bind happens (the ordering test).
-    watched: Arc<Mutex<Option<(orch_ports::memory::MemoryStore, ThreadId)>>>,
+    watched: Arc<Cell<Option<(orch_ports::memory::MemoryStore, ThreadId)>>>,
     /// Every bind is refused as unreachable.
     unreachable: Arc<AtomicBool>,
 }
@@ -63,56 +64,35 @@ impl Broker {
     }
 
     fn binds(&self) -> Vec<RunBinding> {
-        self.binds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.binds.with(|state| state.clone())
     }
 
     fn outcomes(&self) -> Vec<Result<(), RunBindingError>> {
-        self.outcomes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.outcomes.with(|state| state.clone())
     }
 
     fn unbinds(&self) -> Vec<RunId> {
-        self.unbinds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.unbinds.with(|state| state.clone())
     }
 
     fn bind_seqs(&self) -> Vec<i64> {
-        self.bind_seqs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.bind_seqs.with(|state| state.clone())
     }
 
     /// Records a bind the dispatcher asked for.
     fn record(&self, binding: &RunBinding) {
-        self.binds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(binding.clone());
+        self.binds.with(|state| state.push(binding.clone()));
     }
 }
 
 impl RunBindings for Broker {
     async fn bind(&self, binding: RunBinding) -> Result<(), RunBindingError> {
         // The lock is not held across the await: the guard is cloned out and dropped first.
-        let watched = {
-            let guard = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.clone()
-        };
+        let watched = { self.watched.with(|guard| guard.clone()) };
         if let Some((store, thread)) = watched
             && let Ok(Some(record)) = store.get_thread(None, thread).await
         {
-            self.bind_seqs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(record.last_seq);
+            self.bind_seqs.with(|state| state.push(record.last_seq));
         }
         let outcome = if self.unreachable.load(Ordering::SeqCst) {
             Err(RunBindingError::Unreachable)
@@ -125,20 +105,14 @@ impl RunBindings for Broker {
                 .map_err(|_| RunBindingError::Conflict)
         };
         self.record(&binding);
-        self.outcomes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(outcome);
+        self.outcomes.with(|state| state.push(outcome));
         outcome
     }
 
     async fn unbind(&self, run: &RunId) -> Result<(), RunBindingError> {
         // The broker first, the record second: a test that sees the call also sees it gone.
         let outcome = self.leases.unbind(run).await;
-        self.unbinds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(run.clone());
+        self.unbinds.with(|state| state.push(run.clone()));
         outcome.map_err(|_| RunBindingError::Unreachable)
     }
 }
@@ -225,10 +199,9 @@ async fn a_run_is_bound_when_its_task_id_is_first_seen_and_before_its_events() {
     let app = w.app();
     let broker = Broker::new();
     let t = create(&app, &alice(), "coder", "bind me").await;
-    *broker
+    broker
         .watched
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some((w.store.clone(), t.id));
+        .with(|state| *state = Some((w.store.clone(), t.id)));
     let run = spawn(&app, fast(), broker.clone());
     w.agent.release_gate();
     wait_state(&app, &alice(), t.id, ThreadState::Done).await;

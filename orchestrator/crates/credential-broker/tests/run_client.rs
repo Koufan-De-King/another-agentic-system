@@ -3,7 +3,8 @@
 
 #![allow(clippy::expect_used, reason = "a test that cannot set up should panic")]
 
-use std::sync::{Arc, Mutex};
+use orch_cell::Cell;
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -27,21 +28,21 @@ struct Call {
 
 #[derive(Clone, Default)]
 struct Stub {
-    calls: Arc<Mutex<Vec<Call>>>,
-    status: Arc<Mutex<u16>>,
+    calls: Arc<Cell<Vec<Call>>>,
+    status: Arc<Cell<u16>>,
 }
 
 impl Stub {
     fn calls(&self) -> Vec<Call> {
-        self.calls.lock().expect("a lock").clone()
+        self.calls.with(|state| state.clone())
     }
 
     fn answer(&self, status: u16) {
-        *self.status.lock().expect("a lock") = status;
+        self.status.with(|state| *state = status);
     }
 
     fn status(&self) -> u16 {
-        *self.status.lock().expect("a lock")
+        self.status.get()
     }
 }
 
@@ -50,11 +51,13 @@ async fn record(stub: &Stub, method: &str, path: String, headers: HeaderMap, bod
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    stub.calls.lock().expect("a lock").push(Call {
-        method: method.to_owned(),
-        path,
-        authorization,
-        body: String::from_utf8_lossy(&body).into_owned(),
+    stub.calls.with(|state| {
+        state.push(Call {
+            method: method.to_owned(),
+            path,
+            authorization,
+            body: String::from_utf8_lossy(&body).into_owned(),
+        })
     });
 }
 

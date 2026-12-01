@@ -31,7 +31,7 @@ pub type PoolProbe = Arc<dyn Fn() -> Vec<PoolReading> + Send + Sync>;
 
 #[derive(Default)]
 pub(crate) struct LoadGauges {
-    pools: std::sync::OnceLock<PoolProbe>,
+    pools: orch_cell::OnceCell<PoolProbe>,
     slots_in_use: AtomicU64,
     slots_configured: AtomicU64,
     subscribers: AtomicU64,

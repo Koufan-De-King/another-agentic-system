@@ -14,14 +14,14 @@ use tokio::net::TcpListener;
 #[derive(Clone)]
 struct Issuer {
     calls: Arc<AtomicUsize>,
-    bodies: Arc<std::sync::Mutex<Vec<String>>>,
+    bodies: Arc<orch_cell::Cell<Vec<String>>>,
     status: StatusCode,
     expires_in: u64,
 }
 
 async fn token(State(i): State<Issuer>, body: String) -> (StatusCode, String) {
     let n = i.calls.fetch_add(1, Ordering::SeqCst) + 1;
-    i.bodies.lock().unwrap().push(body);
+    i.bodies.with(|state| state.push(body));
     (
         i.status,
         format!(
@@ -66,7 +66,7 @@ async fn a_token_is_asked_for_once_while_it_is_good() {
     assert_eq!(credentials.token().await.unwrap().expose(), "tok-1");
     assert_eq!(credentials.token().await.unwrap().expose(), "tok-1");
     assert_eq!(issuer.calls.load(Ordering::SeqCst), 1);
-    let body = issuer.bodies.lock().unwrap()[0].clone();
+    let body = issuer.bodies.with(|state| state[0].clone());
     for part in [
         "grant_type=client_credentials",
         "client_id=orchestrator",

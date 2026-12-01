@@ -15,8 +15,9 @@
 //! | `fail` | `failed` with [`FAILURE_MESSAGE`] |
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use orch_cell::Cell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adam_core::MemoryStore;
@@ -73,7 +74,7 @@ struct Shared {
     /// Steps currently waiting at the gate.
     waiting: AtomicUsize,
     /// The instance ids that completed a `gate` task, in order.
-    finished_by: Mutex<Vec<String>>,
+    finished_by: Cell<Vec<String>>,
 }
 
 impl Shared {
@@ -81,7 +82,7 @@ impl Shared {
         Arc::new(Shared {
             gate: Semaphore::new(0),
             waiting: AtomicUsize::new(0),
-            finished_by: Mutex::new(Vec::new()),
+            finished_by: Cell::new(Vec::new()),
         })
     }
 }
@@ -195,9 +196,7 @@ impl Agent for Scripted {
                 }
                 self.shared
                     .finished_by
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(self.instance.clone());
+                    .with(|state| state.push(self.instance.clone()));
                 artifact(ctx, &state.text).await;
                 let output = json!({ "text": format!("echo: {}", state.text) });
                 Ok(Transition::Done { state, output })
@@ -418,11 +417,7 @@ impl LocalWorld {
 
     /// The ids of the instances that completed a `gate` task, in order.
     pub fn finished_by(&self) -> Vec<String> {
-        self.shared
-            .finished_by
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.shared.finished_by.with(|state| state.clone())
     }
 
     /// A pool on the shared schema (`None` for the in-memory journal), for a test that looks at

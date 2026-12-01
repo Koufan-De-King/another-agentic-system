@@ -2,8 +2,9 @@
 //! the conformance suite (`user_tool_server_store_conformance!`), and what a test of the
 //! application puts in the bundle when it needs servers to be kept.
 
+use orch_cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use orch_core::UserId;
 
@@ -33,7 +34,7 @@ impl State {
 /// keeps one to look into while the application holds another.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryUserToolServers {
-    state: Arc<Mutex<State>>,
+    state: Arc<Cell<State>>,
 }
 
 impl MemoryUserToolServers {
@@ -42,36 +43,30 @@ impl MemoryUserToolServers {
         Self::default()
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
-        // A test that panicked while holding the lock left a map that is still whole.
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Like `lock`, for a call: refused while the store is [down](Self::set_down).
-    fn up(&self) -> Result<MutexGuard<'_, State>, UserToolServerStoreError> {
-        let state = self.lock();
-        if state.down {
+    fn up(&self) -> Result<&Cell<State>, UserToolServerStoreError> {
+        if self.state.with(|state| state.down) {
             return Err(UserToolServerStoreError::unavailable(
                 "the in-memory store was taken down",
             ));
         }
-        Ok(state)
+        Ok(self.state.as_ref())
     }
 
     /// Makes every call fail as a store that cannot be reached would
     /// ([`UserToolServerStoreError::Unavailable`]) until it is set up again; nothing is lost.
     pub fn set_down(&self, down: bool) {
-        self.lock().down = down;
+        self.state.with(|state| state.down = down);
     }
 
     /// How many definitions are kept, of every owner.
     pub fn len(&self) -> usize {
-        self.lock().servers.len()
+        self.state.with(|state| state.servers.len())
     }
 
     /// Whether no definition is kept.
     pub fn is_empty(&self) -> bool {
-        self.lock().servers.is_empty()
+        self.state.with(|state| state.servers.is_empty())
     }
 }
 
@@ -81,22 +76,23 @@ impl UserToolServerStore for MemoryUserToolServers {
         owner: &UserId,
         server: &UserToolServer,
     ) -> Result<ServerRevision, UserToolServerStoreError> {
-        let mut state = self.up()?;
-        let key = (owner.clone(), server.id().clone());
-        if state.servers.contains_key(&key) {
-            return Err(UserToolServerStoreError::Exists);
-        }
-        let held = state.servers.keys().filter(|(o, _)| o == owner).count();
-        if held >= MAX_USER_TOOL_SERVERS {
-            return Err(UserToolServerStoreError::TooMany {
-                limit: MAX_USER_TOOL_SERVERS,
-            });
-        }
-        let revision = state.next_revision();
-        state
-            .servers
-            .insert(key, StoredServer::new(server.clone(), revision));
-        Ok(revision)
+        self.up()?.with(|state| {
+            let key = (owner.clone(), server.id().clone());
+            if state.servers.contains_key(&key) {
+                return Err(UserToolServerStoreError::Exists);
+            }
+            let held = state.servers.keys().filter(|(o, _)| o == owner).count();
+            if held >= MAX_USER_TOOL_SERVERS {
+                return Err(UserToolServerStoreError::TooMany {
+                    limit: MAX_USER_TOOL_SERVERS,
+                });
+            }
+            let revision = state.next_revision();
+            state
+                .servers
+                .insert(key, StoredServer::new(server.clone(), revision));
+            Ok(revision)
+        })
     }
 
     async fn get(
@@ -106,19 +102,18 @@ impl UserToolServerStore for MemoryUserToolServers {
     ) -> Result<Option<StoredServer>, UserToolServerStoreError> {
         Ok(self
             .up()?
-            .servers
-            .get(&(owner.clone(), id.clone()))
-            .cloned())
+            .with(|state| state.servers.get(&(owner.clone(), id.clone())).cloned()))
     }
 
     async fn list(&self, owner: &UserId) -> Result<Vec<StoredServer>, UserToolServerStoreError> {
-        Ok(self
-            .up()?
-            .servers
-            .iter()
-            .filter(|((o, _), _)| o == owner)
-            .map(|(_, stored)| stored.clone())
-            .collect())
+        Ok(self.up()?.with(|state| {
+            state
+                .servers
+                .iter()
+                .filter(|((o, _), _)| o == owner)
+                .map(|(_, stored)| stored.clone())
+                .collect()
+        }))
     }
 
     async fn replace(
@@ -127,20 +122,21 @@ impl UserToolServerStore for MemoryUserToolServers {
         server: &UserToolServer,
         expected: ServerRevision,
     ) -> Result<ServerRevision, UserToolServerStoreError> {
-        let mut state = self.up()?;
-        let key = (owner.clone(), server.id().clone());
-        match state.servers.get(&key) {
-            None => return Err(UserToolServerStoreError::NotFound),
-            Some(kept) if kept.revision() != expected => {
-                return Err(UserToolServerStoreError::Conflict);
+        self.up()?.with(|state| {
+            let key = (owner.clone(), server.id().clone());
+            match state.servers.get(&key) {
+                None => return Err(UserToolServerStoreError::NotFound),
+                Some(kept) if kept.revision() != expected => {
+                    return Err(UserToolServerStoreError::Conflict);
+                }
+                Some(_) => {}
             }
-            Some(_) => {}
-        }
-        let revision = state.next_revision();
-        state
-            .servers
-            .insert(key, StoredServer::new(server.clone(), revision));
-        Ok(revision)
+            let revision = state.next_revision();
+            state
+                .servers
+                .insert(key, StoredServer::new(server.clone(), revision));
+            Ok(revision)
+        })
     }
 
     async fn set_state(
@@ -150,21 +146,22 @@ impl UserToolServerStore for MemoryUserToolServers {
         new_state: UserToolServerState,
         expected: ServerRevision,
     ) -> Result<ServerRevision, UserToolServerStoreError> {
-        let mut state = self.up()?;
-        let key = (owner.clone(), id.clone());
-        let kept = state
-            .servers
-            .get(&key)
-            .ok_or(UserToolServerStoreError::NotFound)?;
-        if kept.revision() != expected {
-            return Err(UserToolServerStoreError::Conflict);
-        }
-        let changed = kept.server().clone().with_state(new_state);
-        let revision = state.next_revision();
-        state
-            .servers
-            .insert(key, StoredServer::new(changed, revision));
-        Ok(revision)
+        self.up()?.with(|state| {
+            let key = (owner.clone(), id.clone());
+            let kept = state
+                .servers
+                .get(&key)
+                .ok_or(UserToolServerStoreError::NotFound)?;
+            if kept.revision() != expected {
+                return Err(UserToolServerStoreError::Conflict);
+            }
+            let changed = kept.server().clone().with_state(new_state);
+            let revision = state.next_revision();
+            state
+                .servers
+                .insert(key, StoredServer::new(changed, revision));
+            Ok(revision)
+        })
     }
 
     async fn delete(
@@ -172,7 +169,8 @@ impl UserToolServerStore for MemoryUserToolServers {
         owner: &UserId,
         id: &UserToolServerId,
     ) -> Result<(), UserToolServerStoreError> {
-        self.up()?.servers.remove(&(owner.clone(), id.clone()));
+        self.up()?
+            .with(|state| state.servers.remove(&(owner.clone(), id.clone())));
         Ok(())
     }
 }

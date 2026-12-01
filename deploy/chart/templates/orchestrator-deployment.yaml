@@ -40,7 +40,12 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      {{- /* The pod never automounts the API token. With the provisioner on it runs as its own service account (OpenBao's role binds it)
+             and gets ONE projected token for OpenBao's audience, below (ANR-810). */}}
       automountServiceAccountToken: false
+      {{- if include "agentic.provisioner" . }}
+      serviceAccountName: {{ .Values.orchestrator.provisioner.serviceAccount.name | quote }}
+      {{- end }}
       terminationGracePeriodSeconds: {{ .Values.orchestrator.terminationGracePeriodSeconds }}
       securityContext:
         runAsNonRoot: true
@@ -154,7 +159,18 @@ spec:
               mountPath: /run/secrets/openbao-ca
               readOnly: true
             {{- end }}
-            {{- if .Values.injector.enabled }}
+            {{- if include "agentic.provisioner" . }}
+            - name: provisioner-token
+              mountPath: {{ dir (include "agentic.provisioner.tokenFile" .) }}
+              readOnly: true
+            {{- range $i, $_ := .Values.orchestrator.provisioner.caBundles }}
+            - name: {{ include "agentic.provisioner.caVolume" (dict "i" $i) }}
+              mountPath: {{ .path | quote }}
+              subPath: {{ base .path | quote }}
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- if include "agentic.injector.tokenReview" . }}
             {{- /* The orchestrator's own model calls (titles, descriptions): the key it presents is its service-account
                    token for the injector's audience, read again at each call so a rotation is picked up (card ANR-670). */}}
             - name: model-token
@@ -215,6 +231,10 @@ spec:
               - key: internal-meter-token
                 path: internal-meter-token
               {{- end }}
+              {{- if .Values.injector.enabled }}
+              - key: internal-injector-token
+                path: internal-injector-token
+              {{- end }}
               {{- end }}
               {{- if include "agentic.userSecrets" . }}
               {{- range .Values.orchestrator.userSecrets.keys }}
@@ -241,7 +261,34 @@ spec:
               - key: ca.crt
                 path: ca.crt
         {{- end }}
-        {{- if .Values.injector.enabled }}
+        {{- if include "agentic.provisioner" . }}
+        - name: provisioner-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ .Values.orchestrator.provisioner.token.audience | quote }}
+                  expirationSeconds: {{ int .Values.orchestrator.provisioner.token.expirationSeconds }}
+                  path: {{ base (include "agentic.provisioner.tokenFile" .) }}
+        {{- range $i, $b := .Values.orchestrator.provisioner.caBundles }}
+        - name: {{ include "agentic.provisioner.caVolume" (dict "i" $i) }}
+          {{- if $b.configMap }}
+          configMap:
+            name: {{ $b.configMap | quote }}
+            defaultMode: 0444
+            items:
+              - key: {{ $b.key | quote }}
+                path: {{ base $b.path | quote }}
+          {{- else }}
+          secret:
+            secretName: {{ $b.secret | quote }}
+            defaultMode: 0444
+            items:
+              - key: {{ $b.key | quote }}
+                path: {{ base $b.path | quote }}
+          {{- end }}
+        {{- end }}
+        {{- end }}
+        {{- if include "agentic.injector.tokenReview" . }}
         - name: model-token
           projected:
             sources:

@@ -12,7 +12,7 @@ readme = "README.md"
 default = []
 # In-memory implementations (MemoryStore, MemoryWakeup, ScriptedAgent) and the
 # conformance testkit. Enable as a dev-dependency feature in adapter crates.
-testkit = ["dep:tokio", "dep:tokio-stream", "dep:aws-lc-rs", "dep:base64"]
+testkit = ["dep:orch-cell", "dep:tokio", "dep:tokio-stream", "dep:aws-lc-rs", "dep:base64"]
 
 [dependencies]
 orch-core.workspace = true
@@ -34,6 +34,7 @@ tracing.workspace = true
 subtle.workspace = true
 # The URL parser the HTTP clients use, so the guard judges what a client would connect to (egress.rs).
 url.workspace = true
+orch-cell = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tokio-stream = { workspace = true, optional = true }
 # The prompt signer testkit verifies each statement: Ed25519 under the leaf's key, base64 of the JWS.
@@ -43,6 +44,7 @@ base64 = { workspace = true, optional = true }
 [dev-dependencies]
 proptest.workspace = true
 tokio = { workspace = true }
+orch-cell.workspace = true
 orch-ports = { workspace = true, features = ["testkit"] }
 
 [lints]

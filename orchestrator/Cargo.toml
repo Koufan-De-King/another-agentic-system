@@ -17,6 +17,7 @@ unwrap_used = "warn"
 expect_used = "warn"
 
 [workspace.dependencies]
+orch-cell = { path = "crates/cell" }
 orch-config = { path = "crates/config" }
 orch-log-filter = { path = "crates/log-filter" }
 orch-core = { path = "crates/core" }

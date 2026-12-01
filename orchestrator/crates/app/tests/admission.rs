@@ -10,8 +10,10 @@ mod support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use orch_app::{AdmissionLimit, AppConfig, AppError, ApplyOutcome, Policy, built_in_roles};
-use orch_core::{Classify, ErrorClass, Input, Origin, ThreadRecord, ThreadState, UserId};
+use orch_app::{
+    AdmissionLimit, AppConfig, AppError, ApplyOutcome, Inbound, NewThread, Policy, built_in_roles,
+};
+use orch_core::{Classify, ErrorClass, Input, Origin, ThreadId, ThreadRecord, ThreadState, UserId};
 use orch_ports::memory::Call;
 use orch_ports::{ClaimOrder, Clock, OutboxFinal, Role, SystemClock, ThreadStore as _};
 use support::*;
@@ -138,6 +140,74 @@ async fn a_job_past_the_admission_wait_parks_with_retry_after_and_never_fails() 
             .unwrap()
             .is_empty(),
         "no delegation was written"
+    );
+}
+
+/// A **brand-new thread's first message** is a job like any other (ADR 0081, decision 3): with no
+/// room it waits, then parks with the same `over_limit` and the same `Retry-After`, and the thread
+/// is never created. Nothing is written by the wait.
+#[tokio::test]
+async fn a_new_threads_first_message_waits_and_parks_without_creating_the_thread() {
+    const WAIT: Duration = Duration::from_millis(300);
+    let w = World::new();
+    let app = app_with_admission(&w, 1, WAIT);
+    let alice = alice();
+    one_slot_is_taken(&app, &w).await;
+    let id = ThreadId(uuid::Uuid::now_v7());
+
+    let started = std::time::Instant::now();
+    let err = app
+        .create_thread_as(
+            &alice,
+            id,
+            NewThread {
+                title: None,
+                target: target("plain"),
+                text: "a first message".to_owned(),
+            },
+            Inbound::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        started.elapsed() >= WAIT,
+        "it waited the role's admission_wait before it parked"
+    );
+    assert_eq!(err.class(), ErrorClass::RateLimited);
+    assert_eq!(err.retry_after(), Some(WAIT));
+    match &err {
+        AppError::LimitReached {
+            limit, in_use, max, ..
+        } => {
+            assert_eq!(*limit, "runs_at_once");
+            assert_eq!(*in_use, 1, "one unfinished job");
+            assert_eq!(*max, 1);
+        }
+        other => panic!("not a limit: {other:?}"),
+    }
+    // the thread was never created, and no row was written for it
+    assert_eq!(
+        w.store.get_thread(Some(&alice), id).await.unwrap(),
+        None,
+        "a refused first message writes no thread"
+    );
+}
+
+/// A person under the limit creates a thread with its first message as before: the admitted create
+/// is the same create, and the limit is the only difference.
+#[tokio::test]
+async fn a_new_thread_is_created_when_the_person_has_room() {
+    const WAIT: Duration = Duration::from_millis(200);
+    let w = World::new();
+    let app = app_with_admission(&w, 2, WAIT);
+    one_slot_is_taken(&app, &w).await;
+    let thread = create(&app, &alice(), "plain", "room for this one").await;
+    assert_eq!(thread.version, 1);
+    assert_eq!(thread.state, ThreadState::Queued);
+    assert_eq!(
+        w.store.list_open_outbox(thread.id).await.unwrap().len(),
+        1,
+        "the first message's delegation is written with the thread"
     );
 }
 

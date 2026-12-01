@@ -12,15 +12,15 @@
 //! file never gives it the chance (`orch_ports::testkit`).
 #![allow(missing_docs)]
 
-use std::sync::OnceLock;
+use orch_cell::OnceCell;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use orch_store_sqlite::SqliteStore;
 
 /// The directory of this process's stores, made once.
 fn directory() -> &'static std::path::Path {
-    static DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
+    static DIR: OnceCell<std::path::PathBuf> = OnceCell::const_new();
+    orch_cell::get_or_init(&DIR, || {
         let path = std::env::temp_dir().join(format!(
             "orch-store-sqlite-user-tool-servers-{}",
             std::process::id()

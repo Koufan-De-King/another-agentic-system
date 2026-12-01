@@ -15,8 +15,9 @@
 //! that the capture would find a secret if one were there.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use orch_api::ApiConfig;
@@ -43,17 +44,17 @@ const IN_PATH: &str = "SENTINEL-in-the-path-90b1c8";
 const SECRETS: [&str; 4] = [BEARER, BEARER_AGAIN, KEY, KEY_AGAIN];
 
 #[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
+struct Captured(Arc<Cell<Vec<u8>>>);
 
 impl Captured {
     fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        String::from_utf8(self.0.with(|state| state.clone())).unwrap()
     }
 }
 
 impl std::io::Write for Captured {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0.with(|state| state.extend_from_slice(buf));
         Ok(buf.len())
     }
 
@@ -82,7 +83,7 @@ fn principal(email: &str, roles: &[&str]) -> Principal {
 struct Transcript {
     client: reqwest::Client,
     base: String,
-    seen: Mutex<String>,
+    seen: Cell<String>,
 }
 
 impl Transcript {
@@ -106,9 +107,7 @@ impl Transcript {
         let bytes = resp.bytes().await.unwrap();
         let text = String::from_utf8_lossy(&bytes).into_owned();
         self.seen
-            .lock()
-            .unwrap()
-            .push_str(&format!("{status}\n{headers}\n{text}\n"));
+            .with(|state| state.push_str(&format!("{status}\n{headers}\n{text}\n")));
         (status, serde_json::from_str(&text).unwrap_or(Value::Null))
     }
 
@@ -209,7 +208,7 @@ async fn a_secret_typed_for_a_server_is_in_no_response_no_log_no_event_and_no_de
     let t = Transcript {
         client: reqwest::Client::builder().no_proxy().build().unwrap(),
         base,
-        seen: Mutex::new(String::new()),
+        seen: Cell::new(String::new()),
     };
     let api = "/api/user-tool-servers";
     let path_url = format!("https://mcp.example.com/{IN_PATH}/mcp");
@@ -395,7 +394,7 @@ async fn a_secret_typed_for_a_server_is_in_no_response_no_log_no_event_and_no_de
     server.abort();
 
     // ---- the captures ---------------------------------------------------------------------
-    let seen = t.seen.lock().unwrap().clone();
+    let seen = t.seen.with(|state| state.clone());
     let log = captured.text();
     let at = servers
         .list(&UserId::new("alice@example.com"))

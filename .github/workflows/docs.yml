@@ -67,6 +67,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The plain-language check reads the base branch (`--diff`), so it needs the history.
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -85,6 +88,10 @@ jobs:
         run: npm --prefix tools/docs-check ci --no-fund --no-audit
       - name: Check diagrams, links and images
         run: node tools/docs-check/check-docs.mjs
+      - name: The agent guide is within budget and the touched paragraphs are plain (ADR 0116)
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: sh tools/ci/docs-prose.sh
 
   # Gated on `agui`: it reads docs/api/examples/agui/*.agui.json through @ag-ui/client, with tools/agui-conformance.
   agui-goldens:

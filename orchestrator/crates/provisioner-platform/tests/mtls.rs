@@ -5,10 +5,11 @@
 //! was no identity to present.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::io;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::extract::Path;
@@ -129,26 +130,26 @@ impl Authority {
 
 /// What the stub certificate source answers, and how often it was asked.
 struct Stub {
-    answer: Mutex<Result<PlatformClientCertificate, PlatformCredentialsError>>,
+    answer: Cell<Result<PlatformClientCertificate, PlatformCredentialsError>>,
     asked: AtomicUsize,
 }
 
 impl Stub {
     fn new(answer: Result<PlatformClientCertificate, PlatformCredentialsError>) -> Arc<Self> {
         Arc::new(Stub {
-            answer: Mutex::new(answer),
+            answer: Cell::new(answer),
             asked: AtomicUsize::new(0),
         })
     }
     fn set(&self, answer: Result<PlatformClientCertificate, PlatformCredentialsError>) {
-        *self.answer.lock().unwrap() = answer;
+        self.answer.with(|state| *state = answer);
     }
 }
 
 impl PlatformClientCertificates for Stub {
     fn current(&self) -> PlatformCertificateFuture<'_> {
         self.asked.fetch_add(1, Ordering::SeqCst);
-        let answer = self.answer.lock().unwrap().clone();
+        let answer = self.answer.with(|state| state.clone());
         Box::pin(async move { answer })
     }
 }
@@ -161,9 +162,9 @@ struct Seen {
     /// TLS handshakes that failed (a client the verifier refused).
     refused: AtomicUsize,
     /// The chain each completed handshake's client presented.
-    chains: Mutex<Vec<Vec<Vec<u8>>>>,
+    chains: Cell<Vec<Vec<Vec<u8>>>>,
     /// Whether each request carried an `Authorization` header.
-    authorization: Mutex<Vec<bool>>,
+    authorization: Cell<Vec<bool>>,
 }
 
 struct TlsListener {
@@ -190,7 +191,7 @@ impl axum::serve::Listener for TlsListener {
                         .peer_certificates()
                         .map(|chain| chain.iter().map(|der| der.to_vec()).collect())
                         .unwrap_or_default();
-                    self.seen.chains.lock().unwrap().push(chain);
+                    self.seen.chains.with(|state| state.push(chain));
                     return (tls, addr);
                 }
                 Err(_) => {
@@ -237,9 +238,7 @@ async fn serve() -> Server {
                 let seen = seen.clone();
                 async move {
                     seen.authorization
-                        .lock()
-                        .unwrap()
-                        .push(headers.contains_key(header::AUTHORIZATION));
+                        .with(|state| state.push(headers.contains_key(header::AUTHORIZATION)));
                     (
                         StatusCode::OK,
                         [(header::ETAG, "\"1-1\"")],
@@ -295,9 +294,9 @@ async fn the_leaf_and_its_intermediate_are_presented_and_no_authorization_is_sen
     assert_eq!(agent.name, "coder-alice");
 
     // The listener verified the chain and saw exactly the leaf and its intermediate.
-    assert_eq!(*server.seen.chains.lock().unwrap(), [expected]);
+    assert_eq!(server.seen.chains.get(), [expected]);
     // And no bearer was sent: the certificate is the identity.
-    let authorization = server.seen.authorization.lock().unwrap().clone();
+    let authorization = server.seen.authorization.with(|state| state.clone());
     assert!(!authorization.is_empty(), "no request reached the listener");
     assert!(authorization.iter().all(|sent| !sent), "{authorization:?}");
 }
@@ -328,7 +327,7 @@ async fn no_identity_means_nothing_is_sent() {
     }
     // Not one connection, not even a handshake that would have shown a missing certificate.
     assert_eq!(server.seen.tcp.load(Ordering::SeqCst), 0);
-    assert!(server.seen.authorization.lock().unwrap().is_empty());
+    assert!(server.seen.authorization.with(|state| state.is_empty()));
 }
 
 #[tokio::test]
@@ -368,7 +367,7 @@ async fn a_new_serial_opens_a_new_connection_and_the_same_serial_keeps_the_old_o
         .unwrap();
     assert_eq!(server.seen.tcp.load(Ordering::SeqCst), 2);
 
-    let chains = server.seen.chains.lock().unwrap().clone();
+    let chains = server.seen.chains.with(|state| state.clone());
     assert_eq!(chains.len(), 2);
     assert_eq!(chains[0][0], first_leaf);
     assert_eq!(chains[1][0], second_leaf);
@@ -399,7 +398,7 @@ async fn a_certificate_of_another_authority_is_refused_by_the_listener() {
         server.seen.refused.load(Ordering::SeqCst) >= 1,
         "the listener refused no handshake"
     );
-    assert!(server.seen.authorization.lock().unwrap().is_empty());
+    assert!(server.seen.authorization.with(|state| state.is_empty()));
 }
 
 #[tokio::test]
@@ -446,7 +445,7 @@ async fn a_certificate_that_is_over_is_not_presented_and_nothing_is_sent() {
         1,
         "no connection after the end"
     );
-    assert_eq!(server.seen.authorization.lock().unwrap().len(), 1);
+    assert_eq!(server.seen.authorization.with(|state| state.len()), 1);
 }
 
 #[tokio::test]

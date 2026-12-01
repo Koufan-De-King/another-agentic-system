@@ -1,0 +1,81 @@
+name: Injector bridge
+
+# The bridge (ADR 0101, amended 2026-11-30): the chart's own injector objects in the `anonymous` mode on the controllers
+# the cluster runs (dev/agent-router-spike/UPSTREAM.cluster: Envoy Gateway v1.8.2, Authorino operator 0.24.0), called the
+# way adam calls it (`X-Run-Id`, no `Authorization`). dev/agent-router-spike/bridge.sh holds the assertions.
+#
+# It runs only when the bridge, the chart's injector or this file changes, and on demand; it is not part of any release gate.
+
+on:
+  pull_request:
+    paths:
+      - "dev/agent-router-spike/bridge.sh"
+      - "dev/agent-router-spike/up.sh"
+      - "dev/agent-router-spike/UPSTREAM.cluster"
+      - "deploy/chart/templates/injector.yaml"
+      - "deploy/chart/tests/injector-bridge.values.yaml"
+      - ".github/workflows/injector-bridge.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: injector-bridge-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force >/dev/null
+          df -h /
+      - name: Install kind, kubectl and helm at pinned versions (checksums checked)
+        # The versions of the kagent job: kind v0.33.0 and helm v4.3.2. kubectl stays at v1.35.9 here, the version the
+        # spike last passed with (2026-11-25), because its `kubectl port-forward` is the one this scenario needs: 1.36.7
+        # and 1.37.3 both enter the pod's network namespace and dial 127.0.0.1 inside it, where Envoy Gateway's proxy does
+        # not listen (it binds the pod's address), so every tunnel answers "failed to connect to localhost:10080 inside
+        # namespace" (runs 45946481869 and 45948777930). ADR 0105 records the exception; re-pin when the proxy listens on
+        # loopback or the spike reaches the gateway another way.
+        env:
+          KIND_VERSION: v0.33.0
+          KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+          KUBECTL_VERSION: v1.35.9
+          KUBECTL_SHA256: 3cfeaf80be482b435b0aa214aff6e0b2c312ee23c0ff20810c75517b6004c6eb
+          HELM_VERSION: v4.3.2
+          HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/helm"
+          curl -fsSL -o "$RUNNER_TEMP/bin/kind" "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  $RUNNER_TEMP/bin/kind" | sha256sum -c -
+          curl -fsSL -o "$RUNNER_TEMP/bin/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          echo "${KUBECTL_SHA256}  $RUNNER_TEMP/bin/kubectl" | sha256sum -c -
+          curl -fsSL -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP/helm"
+          cp "$RUNNER_TEMP/helm/linux-amd64/helm" "$RUNNER_TEMP/bin/helm"
+          chmod +x "$RUNNER_TEMP/bin/"*
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: The cluster, the controllers at the cluster's versions, the mock gateway and broker (up.sh, BRIDGE=1)
+        run: UPSTREAM_FILE=dev/agent-router-spike/UPSTREAM.cluster BRIDGE=1 sh dev/agent-router-spike/up.sh
+      - name: The proof (dev/agent-router-spike/bridge.sh)
+        run: sh dev/agent-router-spike/bridge.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl --context kind-agent-router-spike get pods -A -o wide || true
+          kubectl --context kind-agent-router-spike -n envoy-gateway-system logs deploy/envoy-gateway --tail=60 || true
+          kubectl --context kind-agent-router-spike -n envoy-ai-gateway-system logs -l app.kubernetes.io/name=ai-gateway --tail=60 || true
+          kubectl --context kind-agent-router-spike -n default logs deploy/bridge-authorino --tail=60 || true
+          kubectl --context kind-agent-router-spike -n default get authconfig,authorino,securitypolicy,aigatewayroute,httproute -o wide || true
+          kubectl --context kind-agent-router-spike -n envoy-gateway-system get networkpolicy -o yaml || true
+      - name: Delete the cluster
+        if: always()
+        run: sh dev/agent-router-spike/down.sh || true

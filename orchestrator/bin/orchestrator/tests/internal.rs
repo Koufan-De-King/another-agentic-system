@@ -28,6 +28,8 @@ const ORCH_TOKEN: &str = "orch-run-token-0123456789abcdef0123456789abcdef";
 const AGENT_TOKEN: &str = "agent-run-token-0123456789abcdef0123456789abcdef";
 /// Another agent's token: the right run id is not enough.
 const OTHER_TOKEN: &str = "other-run-token-0123456789abcdef0123456789abcdef";
+/// The model-credential injector's token (`server.internal.injector`): it reads a lease, nothing else.
+const INJECTOR_TOKEN: &str = "injector-run-token-0123456789abcdef0123456789abcdef";
 /// The deployment's key for the endpoint `default`, and what a lease of it answers.
 const MODEL_KEY: &str = "model-key-0123456789abcdef0123456789abcdef";
 const AGENT: &str = "fake";
@@ -138,6 +140,7 @@ server:
   internal:
     listen: 127.0.0.1:0
     token: {{ env: ORCH_RUN_TOKEN }}
+    injector: {{ env: INJECTOR_RUN_TOKEN }}
     agents:
       {AGENT}: {{ env: AGENT_RUN_TOKEN }}
       other: {{ env: OTHER_RUN_TOKEN }}
@@ -190,6 +193,7 @@ async fn start(db: &pgdb::TestDb, scratch: Scratch) -> Started {
         ("ORCH_RUN_TOKEN", ORCH_TOKEN),
         ("AGENT_RUN_TOKEN", AGENT_TOKEN),
         ("OTHER_RUN_TOKEN", OTHER_TOKEN),
+        ("INJECTOR_RUN_TOKEN", INJECTOR_TOKEN),
         ("MODEL_KEY", MODEL_KEY),
         ("SMOKE_AGENT_TOKEN", OTHER_TOKEN),
         ("NO_PROXY", "127.0.0.1,localhost"),
@@ -316,7 +320,7 @@ async fn a_bind_then_a_lease_over_a_real_socket() {
     assert_eq!(code(&body), "run_already_bound");
 
     // The orchestrator leases the deployment's key, and the answer is `no-store`. (The injector is
-    // the other caller the lookup answers; the binary wires its token when a deployment has one.)
+    // the other caller the lookup answers: see `the_injector_reads_a_lease_and_does_nothing_else`.)
     let response = started
         .client
         .get(format!(
@@ -419,6 +423,70 @@ async fn the_listener_serves_the_run_routes_and_nothing_else() {
         .await
         .unwrap();
     assert_eq!(health.status().as_u16(), 200);
+}
+
+/// `server.internal.injector` is wired: the injector's token reads a lease (200), another bearer or
+/// none is a 401, and the injector may not bind, unbind or ask for an account.
+#[tokio::test]
+async fn the_injector_reads_a_lease_and_does_nothing_else() {
+    let Some(db) = pgdb::TestDb::new().await else {
+        eprintln!("skipping: ORCH_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let started = start(&db, Scratch::new()).await;
+    let (status, body) = call(
+        &started,
+        reqwest::Method::POST,
+        "/internal/runs",
+        Some(ORCH_TOKEN),
+        Some(bind_body("run-inj", Some("default"))),
+    )
+    .await;
+    assert_eq!(status, 204, "{body}");
+    let lease = "/internal/runs/run-inj/lease";
+
+    let (status, body) = call(
+        &started,
+        reqwest::Method::GET,
+        lease,
+        Some(INJECTOR_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body.contains(MODEL_KEY),
+        "the lease carries the key: {body}"
+    );
+
+    // A token nobody holds, and no token: the door says 401, as it did before the key existed.
+    for token in [
+        Some("injector-run-token-not-the-one-0123456789abcdef"),
+        None,
+    ] {
+        let (status, _) = call(&started, reqwest::Method::GET, lease, token, None).await;
+        assert_eq!(status, 401, "{token:?}");
+    }
+
+    // The injector reads leases and nothing else.
+    let (status, body) = call(
+        &started,
+        reqwest::Method::POST,
+        "/internal/runs",
+        Some(INJECTOR_TOKEN),
+        Some(bind_body("run-inj-2", Some("default"))),
+    )
+    .await;
+    assert_eq!(status, 403, "{body}");
+    let (status, body) = call(
+        &started,
+        reqwest::Method::DELETE,
+        "/internal/runs/run-inj",
+        Some(INJECTOR_TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 403, "{body}");
 }
 
 #[tokio::test]

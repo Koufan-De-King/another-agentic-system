@@ -56,13 +56,7 @@ fn stored(row: &Row) -> StoredTeamPreset {
     StoredTeamPreset::new(row.preset.clone(), row.revision, row.updated_at)
 }
 
-impl MemoryStore {
-    fn team_shelf(&self) -> std::sync::MutexGuard<'_, TeamShelf> {
-        self.team_presets
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
+impl MemoryStore {}
 
 /// The page `limit` asks for: at least one, at most [`TEAM_PRESET_PAGE`].
 fn page_size(limit: u32) -> usize {
@@ -79,28 +73,29 @@ impl TeamPresetStore for MemoryStore {
         preset: &TeamPreset,
         at: Timestamp,
     ) -> Result<StoredTeamPreset, TeamPresetStoreError> {
-        let mut shelf = self.team_shelf();
-        if shelf.rows.contains_key(preset.id()) {
-            return Err(TeamPresetStoreError::Exists);
-        }
-        if shelf.name_taken(owner, None, preset.name()) {
-            return Err(TeamPresetStoreError::NameTaken);
-        }
-        if shelf.held(owner) >= MAX_TEAM_PRESETS {
-            return Err(TeamPresetStoreError::TooMany {
-                limit: MAX_TEAM_PRESETS,
-            });
-        }
-        let revision = shelf.next_revision();
-        let row = Row {
-            owner: owner.clone(),
-            preset: preset.clone(),
-            revision,
-            updated_at: at,
-        };
-        let out = stored(&row);
-        shelf.rows.insert(preset.id().clone(), row);
-        Ok(out)
+        self.team_presets.with(|shelf| {
+            if shelf.rows.contains_key(preset.id()) {
+                return Err(TeamPresetStoreError::Exists);
+            }
+            if shelf.name_taken(owner, None, preset.name()) {
+                return Err(TeamPresetStoreError::NameTaken);
+            }
+            if shelf.held(owner) >= MAX_TEAM_PRESETS {
+                return Err(TeamPresetStoreError::TooMany {
+                    limit: MAX_TEAM_PRESETS,
+                });
+            }
+            let revision = shelf.next_revision();
+            let row = Row {
+                owner: owner.clone(),
+                preset: preset.clone(),
+                revision,
+                updated_at: at,
+            };
+            let out = stored(&row);
+            shelf.rows.insert(preset.id().clone(), row);
+            Ok(out)
+        })
     }
 
     async fn get_team_preset(
@@ -108,8 +103,8 @@ impl TeamPresetStore for MemoryStore {
         owner: &UserId,
         id: &TeamPresetId,
     ) -> Result<Option<StoredTeamPreset>, TeamPresetStoreError> {
-        let shelf = self.team_shelf();
-        Ok(shelf.own(owner, id).map(stored))
+        self.team_presets
+            .with(|shelf| Ok(shelf.own(owner, id).map(stored)))
     }
 
     async fn list_team_presets(
@@ -118,29 +113,30 @@ impl TeamPresetStore for MemoryStore {
         after: Option<&TeamPresetId>,
         limit: u32,
     ) -> Result<TeamPresetPage, TeamPresetStoreError> {
-        let shelf = self.team_shelf();
-        let held = u32::try_from(shelf.held(owner)).unwrap_or(u32::MAX);
-        let mut visible = shelf
-            .rows
-            .iter()
-            .filter(|(_, row)| &row.owner == owner)
-            .filter(|(id, _)| after.is_none_or(|a| *id > a));
-        let take = page_size(limit);
-        let items: Vec<TeamPresetSummary> = visible
-            .by_ref()
-            .take(take)
-            .map(|(_, row)| TeamPresetSummary {
-                id: row.preset.id().clone(),
-                name: row.preset.name().to_owned(),
-                title: row.preset.title().to_owned(),
-                lead: row.preset.lead().clone(),
-                member_count: u8::try_from(row.preset.members().len()).unwrap_or(u8::MAX),
-                revision: row.revision,
-                updated_at: row.updated_at,
-            })
-            .collect();
-        let more = visible.next().is_some();
-        Ok(TeamPresetPage { items, more, held })
+        self.team_presets.with(|shelf| {
+            let held = u32::try_from(shelf.held(owner)).unwrap_or(u32::MAX);
+            let mut visible = shelf
+                .rows
+                .iter()
+                .filter(|(_, row)| &row.owner == owner)
+                .filter(|(id, _)| after.is_none_or(|a| *id > a));
+            let take = page_size(limit);
+            let items: Vec<TeamPresetSummary> = visible
+                .by_ref()
+                .take(take)
+                .map(|(_, row)| TeamPresetSummary {
+                    id: row.preset.id().clone(),
+                    name: row.preset.name().to_owned(),
+                    title: row.preset.title().to_owned(),
+                    lead: row.preset.lead().clone(),
+                    member_count: u8::try_from(row.preset.members().len()).unwrap_or(u8::MAX),
+                    revision: row.revision,
+                    updated_at: row.updated_at,
+                })
+                .collect();
+            let more = visible.next().is_some();
+            Ok(TeamPresetPage { items, more, held })
+        })
     }
 
     async fn replace_team_preset(
@@ -150,25 +146,28 @@ impl TeamPresetStore for MemoryStore {
         expected: TeamPresetRevision,
         at: Timestamp,
     ) -> Result<StoredTeamPreset, TeamPresetStoreError> {
-        let mut shelf = self.team_shelf();
-        match shelf.own(owner, preset.id()) {
-            Some(row) if row.revision != expected => return Err(TeamPresetStoreError::Conflict),
-            Some(_) => {}
-            None => return Err(TeamPresetStoreError::NotFound),
-        }
-        if shelf.name_taken(owner, Some(preset.id()), preset.name()) {
-            return Err(TeamPresetStoreError::NameTaken);
-        }
-        let revision = shelf.next_revision();
-        let row = Row {
-            owner: owner.clone(),
-            preset: preset.clone(),
-            revision,
-            updated_at: at,
-        };
-        let out = stored(&row);
-        shelf.rows.insert(preset.id().clone(), row);
-        Ok(out)
+        self.team_presets.with(|shelf| {
+            match shelf.own(owner, preset.id()) {
+                Some(row) if row.revision != expected => {
+                    return Err(TeamPresetStoreError::Conflict);
+                }
+                Some(_) => {}
+                None => return Err(TeamPresetStoreError::NotFound),
+            }
+            if shelf.name_taken(owner, Some(preset.id()), preset.name()) {
+                return Err(TeamPresetStoreError::NameTaken);
+            }
+            let revision = shelf.next_revision();
+            let row = Row {
+                owner: owner.clone(),
+                preset: preset.clone(),
+                revision,
+                updated_at: at,
+            };
+            let out = stored(&row);
+            shelf.rows.insert(preset.id().clone(), row);
+            Ok(out)
+        })
     }
 
     async fn delete_team_preset(
@@ -177,15 +176,16 @@ impl TeamPresetStore for MemoryStore {
         id: &TeamPresetId,
         expected: Option<TeamPresetRevision>,
     ) -> Result<(), TeamPresetStoreError> {
-        let mut shelf = self.team_shelf();
-        match shelf.own(owner, id) {
-            Some(row) if expected.is_some_and(|e| e != row.revision) => {
-                return Err(TeamPresetStoreError::Conflict);
+        self.team_presets.with(|shelf| {
+            match shelf.own(owner, id) {
+                Some(row) if expected.is_some_and(|e| e != row.revision) => {
+                    return Err(TeamPresetStoreError::Conflict);
+                }
+                Some(_) => {}
+                None => return Err(TeamPresetStoreError::NotFound),
             }
-            Some(_) => {}
-            None => return Err(TeamPresetStoreError::NotFound),
-        }
-        shelf.rows.remove(id);
-        Ok(())
+            shelf.rows.remove(id);
+            Ok(())
+        })
     }
 }

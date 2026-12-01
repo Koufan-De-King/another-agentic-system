@@ -10,8 +10,11 @@
 
 mod support;
 
+use orch_cell::Cell;
 use std::io::Write;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+
+use orch_cell::OnceCell;
 
 use orch_ports::{AgentError, ThreadStore};
 use serde_json::{Value, json};
@@ -82,17 +85,17 @@ async fn no_thread(h: &Harness, id: &str) {
 
 /// A `tracing` writer that keeps every line in one buffer.
 #[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
+struct Capture(Arc<Cell<Vec<u8>>>);
 
 impl Capture {
     fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap().clone()).to_string()
+        String::from_utf8_lossy(&self.0.with(|state| state.clone())).to_string()
     }
 }
 
 impl Write for Capture {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0.with(|state| state.extend_from_slice(buf));
         Ok(buf.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -111,20 +114,18 @@ impl<'a> MakeWriter<'a> for Capture {
 /// cannot be set), shared by the tests that read it. It sees the other tests' lines too, which an
 /// assertion that something is **absent** can only gain from.
 fn captured() -> Capture {
-    static CAPTURE: OnceLock<Capture> = OnceLock::new();
-    CAPTURE
-        .get_or_init(|| {
-            let capture = Capture::default();
-            let subscriber = tracing_subscriber::fmt()
-                .with_writer(capture.clone())
-                .with_max_level(tracing::Level::TRACE)
-                .with_ansi(false)
-                .finish();
-            tracing::subscriber::set_global_default(subscriber)
-                .expect("no other global subscriber");
-            capture
-        })
-        .clone()
+    static CAPTURE: OnceCell<Capture> = OnceCell::const_new();
+    orch_cell::get_or_init(&CAPTURE, || {
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).expect("no other global subscriber");
+        capture
+    })
+    .clone()
 }
 
 #[tokio::test]

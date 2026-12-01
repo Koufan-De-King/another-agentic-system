@@ -369,14 +369,11 @@ mod tests {
 
     /// A `MakeWriter` that appends to a shared buffer, to read what was logged.
     #[derive(Clone, Default)]
-    struct Logged(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    struct Logged(std::sync::Arc<orch_cell::Cell<Vec<u8>>>);
 
     impl std::io::Write for Logged {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .extend_from_slice(bytes);
+            self.0.with(|state| state.extend_from_slice(bytes));
             Ok(bytes.len())
         }
 
@@ -400,11 +397,7 @@ mod tests {
             .with_ansi(false)
             .finish();
         tracing::subscriber::with_default(subscriber, emit);
-        let bytes = buf
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let bytes = buf.0.with(|state| state.clone());
         String::from_utf8(bytes).unwrap()
     }
 

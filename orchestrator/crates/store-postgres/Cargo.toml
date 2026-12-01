@@ -9,6 +9,7 @@ description = "Postgres implementation of the orchestrator's ThreadStore and Wak
 readme = "README.md"
 
 [dependencies]
+orch-cell.workspace = true
 orch-core.workspace = true
 orch-ports.workspace = true
 # Postgres (ADR 0076, sys#382 E1): the connection string and TLS as sqlx read them, a deadpool pool,

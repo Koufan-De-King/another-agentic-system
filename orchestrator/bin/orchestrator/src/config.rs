@@ -358,6 +358,10 @@ pub struct InternalSettings {
     /// `GET /internal/runs/{run}/account` (ADR 0108). Only read when `auth.jwt.userClaim` is `sub`,
     /// which the configuration checks.
     pub meter_token: Option<SecretString>,
+    /// `server.internal.injector`: the model-credential injector's token, for
+    /// `GET /internal/runs/{run}/lease` (ADR 0084 decision 2). Without it no caller presents as
+    /// the injector and its every lookup is a `401`.
+    pub injector_token: Option<SecretString>,
 }
 
 impl fmt::Debug for InternalSettings {
@@ -366,6 +370,7 @@ impl fmt::Debug for InternalSettings {
             .field("listen", &self.listen)
             .field("agents", &self.agent_tokens.keys().collect::<Vec<_>>())
             .field("meter", &self.meter_token.is_some())
+            .field("injector", &self.injector_token.is_some())
             .finish()
     }
 }

@@ -6,9 +6,10 @@
 //! definition looked like at that moment, so the order of the writes is asserted and not assumed.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 use orch_app::{
     AddUserToolServer, AgentDirectory, App, AppConfig, AppError, EditUserToolServer, OwnReason,
@@ -63,7 +64,7 @@ struct Faulty {
     inner: MemoryUserToolServers,
     corrupt: Arc<AtomicBool>,
     refuse: Arc<AtomicBool>,
-    script: Arc<Mutex<Script>>,
+    script: Arc<Cell<Script>>,
 }
 
 impl From<NoUserToolServers> for Faulty {
@@ -95,12 +96,12 @@ impl Faulty {
 
     /// The next calls of `get` do these things, in order.
     fn script_gets(&self, steps: impl IntoIterator<Item = Step>) {
-        self.script.lock().unwrap().gets.extend(steps);
+        self.script.with(|state| state.gets.extend(steps));
     }
 
     /// The next calls of `replace` do these things, in order.
     fn script_replaces(&self, steps: impl IntoIterator<Item = Step>) {
-        self.script.lock().unwrap().replaces.extend(steps);
+        self.script.with(|state| state.replaces.extend(steps));
     }
 
     /// Another writer: the row's revision moves and nothing else changes.
@@ -131,7 +132,7 @@ impl UserToolServerStore for Faulty {
     ) -> Result<Option<StoredServer>, UserToolServerStoreError> {
         self.up()?;
         self.rows_read_back()?;
-        let step = self.script.lock().unwrap().gets.pop_front();
+        let step = self.script.with(|state| state.gets.pop_front());
         match step.unwrap_or(Step::Pass) {
             Step::Pass => {}
             Step::Fail => return Err(UserToolServerStoreError::unavailable("scripted")),
@@ -154,7 +155,7 @@ impl UserToolServerStore for Faulty {
         expected: ServerRevision,
     ) -> Result<ServerRevision, UserToolServerStoreError> {
         self.up()?;
-        let step = self.script.lock().unwrap().replaces.pop_front();
+        let step = self.script.with(|state| state.replaces.pop_front());
         match step.unwrap_or(Step::Pass) {
             Step::Pass => {}
             Step::Fail => return Err(UserToolServerStoreError::unavailable("scripted")),
@@ -227,7 +228,7 @@ struct Brain {
 #[derive(Clone)]
 struct FakeBroker {
     servers: Faulty,
-    brain: Arc<Mutex<Brain>>,
+    brain: Arc<Cell<Brain>>,
 }
 
 impl FakeBroker {
@@ -238,23 +239,20 @@ impl FakeBroker {
         }
     }
 
-    fn brain(&self) -> std::sync::MutexGuard<'_, Brain> {
-        self.brain.lock().unwrap()
-    }
-
     fn calls(&self) -> Vec<Call> {
-        self.brain().calls.clone()
+        self.brain.with(|state| state.calls.clone())
     }
 
     fn sealed(&self) -> Vec<String> {
-        self.brain().sealed.values().cloned().collect()
+        self.brain
+            .with(|state| state.sealed.values().cloned().collect())
     }
 }
 
 impl From<NoBroker> for FakeBroker {
     fn from(_: NoBroker) -> Self {
         let broker = FakeBroker::new(&Faulty::default());
-        broker.brain().refuses = true;
+        broker.brain.with(|state| state.refuses = true);
         broker
     }
 }
@@ -272,15 +270,19 @@ impl CredentialBroker for FakeBroker {
         server: &UserToolServerId,
         material: &ToolSecret,
     ) -> Result<CredentialRef, CredentialError> {
-        if self.brain().refuses {
-            self.brain().calls.push(Call::Store {
-                id: server.clone(),
-                url: None,
-                state: None,
+        if self.brain.with(|state| state.refuses) {
+            self.brain.with(|guard| {
+                guard.calls.push(Call::Store {
+                    id: server.clone(),
+                    url: None,
+                    state: None,
+                })
             });
             return Err(refused());
         }
-        let mover = std::mem::take(&mut self.brain().move_before_store);
+        let mover = self
+            .brain
+            .with(|state| std::mem::take(&mut state.move_before_store));
         if mover && let Some(now) = self.servers.inner.get(owner, server).await.unwrap() {
             let moved = UserToolServer::from_stored(
                 server.clone(),
@@ -307,37 +309,38 @@ impl CredentialBroker for FakeBroker {
         let (url, state) = stored.as_ref().map_or((None, None), |s| {
             (Some(s.server().url().to_owned()), Some(s.server().state()))
         });
-        let mut brain = self.brain();
-        brain.calls.push(Call::Store {
-            id: server.clone(),
-            url,
-            state,
-        });
-        let Some(stored) = stored else {
-            return Err(CredentialError::Unknown);
-        };
-        if !matches!(
-            stored.server().auth(),
-            UserAuth::Bearer | UserAuth::ApiKey { .. }
-        ) {
-            return Err(CredentialError::Unknown);
-        }
-        if brain.fail_store {
-            if brain.take_servers_down_on_failed_store {
-                self.servers.refuse.store(true, Ordering::SeqCst);
+        self.brain.with(|brain| {
+            brain.calls.push(Call::Store {
+                id: server.clone(),
+                url,
+                state,
+            });
+            let Some(stored) = stored else {
+                return Err(CredentialError::Unknown);
+            };
+            if !matches!(
+                stored.server().auth(),
+                UserAuth::Bearer | UserAuth::ApiKey { .. }
+            ) {
+                return Err(CredentialError::Unknown);
             }
-            return Err(CredentialError::unavailable("the sealed store is down"));
-        }
-        brain.version += 1;
-        let version = brain.version;
-        brain.sealed.insert(
-            (owner.clone(), server.clone()),
-            material.expose().to_owned(),
-        );
-        if brain.keeps_then_fails_store {
-            return Err(CredentialError::unavailable("the answer was lost"));
-        }
-        Ok(CredentialRef::new(&format!("cred-{server}-v{version}")).unwrap())
+            if brain.fail_store {
+                if brain.take_servers_down_on_failed_store {
+                    self.servers.refuse.store(true, Ordering::SeqCst);
+                }
+                return Err(CredentialError::unavailable("the sealed store is down"));
+            }
+            brain.version += 1;
+            let version = brain.version;
+            brain.sealed.insert(
+                (owner.clone(), server.clone()),
+                material.expose().to_owned(),
+            );
+            if brain.keeps_then_fails_store {
+                return Err(CredentialError::unavailable("the answer was lost"));
+            }
+            Ok(CredentialRef::new(&format!("cred-{server}-v{version}")).unwrap())
+        })
     }
 
     async fn begin_oauth(
@@ -374,8 +377,7 @@ impl CredentialBroker for FakeBroker {
         server: &UserToolServerId,
     ) -> Result<(), CredentialError> {
         let stored = self.servers.inner.get(owner, server).await.ok().flatten();
-        let bump = {
-            let mut brain = self.brain();
+        let bump = self.brain.with(|brain| {
             brain.calls.push(Call::Revoke {
                 id: server.clone(),
                 url: stored.as_ref().map(|s| s.server().url().to_owned()),
@@ -385,8 +387,8 @@ impl CredentialBroker for FakeBroker {
             }
             let bump = brain.bump_on_revoke > 0;
             brain.bump_on_revoke = brain.bump_on_revoke.saturating_sub(1);
-            bump
-        };
+            Ok(bump)
+        })?;
         if let (true, Some(stored)) = (bump, &stored) {
             self.servers
                 .inner
@@ -394,7 +396,8 @@ impl CredentialBroker for FakeBroker {
                 .await
                 .unwrap();
         }
-        self.brain().sealed.remove(&(owner.clone(), server.clone()));
+        self.brain
+            .with(|state| state.sealed.remove(&(owner.clone(), server.clone())));
         Ok(())
     }
 }
@@ -933,7 +936,7 @@ async fn the_ninth_server_is_refused_and_a_failed_add_does_not_cost_a_place() {
     for n in 0..7 {
         rig.add(&alice(), none(&format!("s{n}"), URL)).await;
     }
-    rig.broker.brain().fail_store = true;
+    rig.broker.brain.with(|state| state.fail_store = true);
     for _ in 0..3 {
         let error = rig
             .try_add(&alice(), bearer("k", URL, SENTINEL))
@@ -949,7 +952,7 @@ async fn the_ninth_server_is_refused_and_a_failed_add_does_not_cost_a_place() {
         7,
         "a failed add leaves nothing"
     );
-    rig.broker.brain().fail_store = false;
+    rig.broker.brain.with(|state| state.fail_store = false);
     rig.add(&alice(), bearer("k", URL, SENTINEL)).await;
     assert_eq!(rig.listed(&alice()).await.len(), 8);
 }
@@ -993,7 +996,9 @@ async fn an_add_whose_last_write_fails_forgets_the_key_it_kept() {
 async fn a_store_that_may_have_kept_the_key_is_revoked_before_the_definition_is_taken_back() {
     let rig = Rig::full();
     // the broker kept the key and the answer was lost
-    rig.broker.brain().keeps_then_fails_store = true;
+    rig.broker
+        .brain
+        .with(|state| state.keeps_then_fails_store = true);
     let error = rig
         .try_add(&alice(), bearer("k", URL, SENTINEL))
         .await
@@ -1018,9 +1023,10 @@ async fn a_store_that_may_have_kept_the_key_is_revoked_before_the_definition_is_
 async fn a_definition_that_cannot_be_taken_back_stays_added_and_can_be_deleted() {
     let rig = Rig::full();
     {
-        let mut brain = rig.broker.brain();
-        brain.fail_store = true;
-        brain.take_servers_down_on_failed_store = true;
+        rig.broker.brain.with(|brain| {
+            brain.fail_store = true;
+            brain.take_servers_down_on_failed_store = true;
+        })
     }
     let error = rig
         .try_add(&alice(), bearer("k", URL, SENTINEL))
@@ -1032,7 +1038,7 @@ async fn a_definition_that_cannot_be_taken_back_stays_added_and_can_be_deleted()
     );
     // the store is back: the server is there, `added`, needing its key, and it can go
     rig.servers.refuse.store(false, Ordering::SeqCst);
-    rig.broker.brain().fail_store = false;
+    rig.broker.brain.with(|state| state.fail_store = false);
     let listed = rig.listed(&alice()).await;
     assert_eq!(listed.len(), 1);
     assert_eq!(status_of(&listed[0]), ("needs_auth", Some("not_connected")));
@@ -1661,7 +1667,7 @@ async fn other_scopes_or_another_client_are_a_new_grant_and_the_same_scopes_in_a
 async fn a_failed_revoke_after_the_move_says_so_and_leaves_the_server_added() {
     let rig = Rig::full();
     let added = rig.add(&alice(), bearer("k", URL, SENTINEL)).await;
-    rig.broker.brain().fail_revoke = true;
+    rig.broker.brain.with(|state| state.fail_revoke = true);
     let error = edited(
         &rig,
         &alice(),
@@ -1688,7 +1694,7 @@ async fn a_failed_revoke_after_the_move_says_so_and_leaves_the_server_added() {
     let listed = rig.listed(&alice()).await;
     assert_eq!(status_of(&listed[0]), ("needs_auth", Some("not_connected")));
     // the delete forgets what is left
-    rig.broker.brain().fail_revoke = false;
+    rig.broker.brain.with(|state| state.fail_revoke = false);
     rig.app
         .delete_user_tool_server(&alice(), added.id().as_str())
         .await
@@ -1770,7 +1776,7 @@ async fn a_move_that_loses_the_race_has_revoked_nothing_and_with_a_revision_is_s
 async fn a_failed_store_after_a_move_leaves_the_server_added_and_the_old_key_gone() {
     let rig = Rig::full();
     let added = rig.add(&alice(), bearer("k", URL, "old-secret")).await;
-    rig.broker.brain().fail_store = true;
+    rig.broker.brain.with(|state| state.fail_store = true);
     let error = edited(
         &rig,
         &alice(),
@@ -1945,7 +1951,7 @@ async fn once_the_move_is_written_a_later_conflict_does_not_make_it_stale() {
     // so the edit goes on to the end and does not answer 409 over a move that was made
     let rig = Rig::full();
     let added = rig.add(&alice(), bearer("k", URL, "old-secret")).await;
-    rig.broker.brain().bump_on_revoke = 1;
+    rig.broker.brain.with(|state| state.bump_on_revoke = 1);
     let moved = edited(
         &rig,
         &alice(),
@@ -2155,7 +2161,9 @@ async fn a_rekey_that_loses_to_a_move_forgets_the_key_the_move_left_without_a_na
     // the broker would lend it for that URL: it is forgotten, and the edit reads the server again
     let rig = Rig::full();
     let added = rig.add(&alice(), bearer("k", URL, "old-secret")).await;
-    rig.broker.brain().move_before_store = true;
+    rig.broker
+        .brain
+        .with(|state| state.move_before_store = true);
     let error = edited(
         &rig,
         &alice(),
@@ -2197,7 +2205,9 @@ async fn a_rekey_that_loses_to_a_move_forgets_the_key_the_move_left_without_a_na
     // without a revision the edit reads the server as the move left it and keeps the key again
     let rig = Rig::full();
     let added = rig.add(&alice(), bearer("k", URL, "old-secret")).await;
-    rig.broker.brain().move_before_store = true;
+    rig.broker
+        .brain
+        .with(|state| state.move_before_store = true);
     let rekeyed = edited(
         &rig,
         &alice(),
@@ -2281,7 +2291,7 @@ async fn deleting_revokes_first_when_the_server_holds_a_credential_then_deletes(
 async fn a_failed_revoke_aborts_the_delete_and_the_server_stays() {
     let rig = Rig::full();
     let keyed = rig.add(&alice(), bearer("k", URL, SENTINEL)).await;
-    rig.broker.brain().fail_revoke = true;
+    rig.broker.brain.with(|state| state.fail_revoke = true);
     let error = rig
         .app
         .delete_user_tool_server(&alice(), keyed.id().as_str())
@@ -2295,7 +2305,7 @@ async fn a_failed_revoke_aborts_the_delete_and_the_server_stays() {
     assert!(rig.stored(&alice(), keyed.id()).await.is_some());
     assert_eq!(rig.broker.sealed(), vec![SENTINEL.to_owned()]);
     // it goes when the broker is back
-    rig.broker.brain().fail_revoke = false;
+    rig.broker.brain.with(|state| state.fail_revoke = false);
     rig.app
         .delete_user_tool_server(&alice(), keyed.id().as_str())
         .await
@@ -2338,7 +2348,7 @@ async fn no_error_and_no_debug_holds_the_secret_the_url_or_another_persons_data(
         "{text}"
     );
     // every failure of the broker, in every step, says one fixed thing
-    rig.broker.brain().fail_store = true;
+    rig.broker.brain.with(|state| state.fail_store = true);
     let error = rig
         .try_add(&alice(), bearer("k2", URL, SENTINEL))
         .await

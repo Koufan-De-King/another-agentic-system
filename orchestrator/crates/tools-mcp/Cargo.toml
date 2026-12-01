@@ -34,6 +34,7 @@ sse-stream.workspace = true
 tower.workspace = true
 
 [dev-dependencies]
+orch-cell.workspace = true
 orch-core.workspace = true
 # The receiving side of a signed request, to verify what the client sent (`tests/signed.rs`).
 orch-signed-request = { workspace = true, features = ["verify"] }

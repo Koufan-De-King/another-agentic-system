@@ -9,6 +9,7 @@ description = "Orchestrator application service: thread service (transition + co
 readme = "README.md"
 
 [dependencies]
+orch-cell.workspace = true
 orch-core.workspace = true
 orch-ports.workspace = true
 orch-thread-token.workspace = true

@@ -162,3 +162,23 @@ sequenceDiagram
   decides and states the port change, with provided defaults for the in-memory store and the testkit.
 
 Edited 2026-11-24: a private repository's name, paths and issue numbers were removed from the sources above (privacy); no decision changed.
+
+## Status note, 2026-11-29: a brand-new thread's first message is admitted too (ANR-1650)
+
+Decision 3 says the job is "created … in the same transaction when there is room". The first slice
+admitted only messages on an **existing** thread (`ThreadStore::admit_commit` needs the thread and
+its version), so a person at their limit could still start a job by starting a new thread.
+
+`ThreadStore::admit_create_thread(limit, new, first)` closes that: the count and the create are one
+transaction per person (Postgres under `orch_admit`'s lock, SQLite in its one `BEGIN IMMEDIATE`,
+memory under its admission lock), and `create_thread_as` — the path of `POST /api/threads`, of
+`runAgent` on a new thread and of `fork_and_send` — runs the same wait and the same park a later
+message does: with no room it writes nothing, waits the role's `admissionWaitSecs`, and then parks
+with the 429 `over_limit` and its `Retry-After`. The thread is not created, so a refused first
+message leaves nothing behind.
+
+The conformance kit holds every store to it: two first messages at once for a person with one place
+admit one and leave no thread for the other; a person under the limit creates as before.
+
+*Verified 2026-11-29 by the memory and SQLite conformance suites (219 cases each) and the
+application's admission tests; the Postgres suite runs in CI, which has the database.*

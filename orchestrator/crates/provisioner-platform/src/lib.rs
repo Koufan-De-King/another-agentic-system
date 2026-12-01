@@ -26,9 +26,10 @@ mod oidc;
 
 pub use oidc::{OidcClientConfig, OidcClientCredentials};
 
+use orch_cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -324,7 +325,7 @@ pub struct PlatformProvisioner {
     settings: Arc<ClientSettings>,
     /// The certificate mode's client and the serial of the certificate it presents: rebuilt exactly
     /// when the serial changes.
-    mtls: Arc<Mutex<Option<(String, reqwest::Client)>>>,
+    mtls: Arc<Cell<Option<(String, reqwest::Client)>>>,
     base: Url,
     auth: PlatformAuth,
     clock: Arc<dyn Clock>,
@@ -381,7 +382,7 @@ impl PlatformProvisioner {
         Ok(PlatformProvisioner {
             http,
             settings,
-            mtls: Arc::new(Mutex::new(None)),
+            mtls: Arc::new(Cell::new(None)),
             base,
             auth: cfg.auth,
             clock: cfg.clock,
@@ -453,20 +454,21 @@ impl PlatformProvisioner {
         &self,
         certificate: &PlatformClientCertificate,
     ) -> Result<reqwest::Client, ProvisionError> {
-        let mut cache = self.mtls.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, client)) = cache
-            .as_ref()
-            .filter(|(serial, _)| serial.as_str() == certificate.serial())
-        {
-            return Ok(client.clone());
-        }
-        let identity = identity_of(certificate)?;
-        let client = self
-            .settings
-            .build(Some(identity))
-            .map_err(ProvisionError::unavailable)?;
-        *cache = Some((certificate.serial().to_owned(), client.clone()));
-        Ok(client)
+        self.mtls.with(|cache| {
+            if let Some((_, client)) = cache
+                .as_ref()
+                .filter(|(serial, _)| serial.as_str() == certificate.serial())
+            {
+                return Ok(client.clone());
+            }
+            let identity = identity_of(certificate)?;
+            let client = self
+                .settings
+                .build(Some(identity))
+                .map_err(ProvisionError::unavailable)?;
+            *cache = Some((certificate.serial().to_owned(), client.clone()));
+            Ok(client)
+        })
     }
 
     async fn send(

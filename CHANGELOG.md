@@ -1,5 +1,167 @@
 # Changelog
 
+## [0.11.0](https://github.com/vymalo/another-agentic-system/compare/v0.10.0...v0.11.0) (2026-11-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **provisioner:** send the person\x27s account in the agent form (ANR-1321)
+
+### Features
+
+* **agent-a2a:** a prompt statement is built and signed at send time (ANR-1425) ([a8b5b69](https://github.com/vymalo/another-agentic-system/commit/a8b5b69cb21b1da1fd7680ea8170613c67198133))
+* **agent:** a message\x27s files reach the agent as URL parts, never bytes (ANR-1434) ([2644733](https://github.com/vymalo/another-agentic-system/commit/26447333cae3ce284df5df60e7abd58fbdb41468))
+* **api:** a helper-session start carries the prompt signature (ANR-1383) ([3578e31](https://github.com/vymalo/another-agentic-system/commit/3578e31b589cfe94bd5e38c563ef9108f2c6cc6e))
+* **api:** a helper-session start keeps the claims it signs (ANR-1441) ([#711](https://github.com/vymalo/another-agentic-system/issues/711)) ([92e6a13](https://github.com/vymalo/another-agentic-system/commit/92e6a130a1b268672a1c8e8cd57ee6344c8aeccd))
+* **api:** a signed prompt carries the claims computed at intake (ANR-1422) ([05d6821](https://github.com/vymalo/another-agentic-system/commit/05d68215bdfc55e00690d12837f5aa88e4fbd9a2))
+* **api:** utoipa on the thread routes, the openapi command and the drift test (ANR-1120) ([#752](https://github.com/vymalo/another-agentic-system/issues/752)) ([b37990a](https://github.com/vymalo/another-agentic-system/commit/b37990abea47ea9c3a62e17c7ce8611d9cc2694d))
+* **app:** a brand-new thread's first message is admitted too (ANR-1650) ([#758](https://github.com/vymalo/another-agentic-system/issues/758)) ([5ccb26b](https://github.com/vymalo/another-agentic-system/commit/5ccb26b16b553992b2e952a9a799abba8cb0e174))
+* **app:** a job waits for a slot and parks past admission_wait, never fails (ANR-775) ([#753](https://github.com/vymalo/another-agentic-system/issues/753)) ([e981ba4](https://github.com/vymalo/another-agentic-system/commit/e981ba47d8cfaef2992c9764f068524a21414c68))
+* **auth:** a signing client's prompt is checked at intake (ANR-1338) ([d69c4ce](https://github.com/vymalo/another-agentic-system/commit/d69c4cefa3abdf9f0bd4b42faca7b84bb86ec5f6))
+* **auth:** read the issuer's keys over http at a cluster-local name in production ([#730](https://github.com/vymalo/another-agentic-system/issues/730)) ([9a4dfe6](https://github.com/vymalo/another-agentic-system/commit/9a4dfe64667dff22d727530f73776f9593943456))
+* **bin:** --profile local, and the internal auth mode it needs (ANR-787, ADR 0099 T1) ([#756](https://github.com/vymalo/another-agentic-system/issues/756)) ([3d42dfc](https://github.com/vymalo/another-agentic-system/commit/3d42dfc9568d57234627110dcf4472d48a19ba9a))
+* **chart:** an external database, no CNPG cluster ([#718](https://github.com/vymalo/another-agentic-system/issues/718)) ([ccc7aa5](https://github.com/vymalo/another-agentic-system/commit/ccc7aa5f3886b9bfa3d60dc3b6715ed0eb2711d2))
+* **chart:** attach an MCP search server by URL, with no search pod (ANR-1648) ([#759](https://github.com/vymalo/another-agentic-system/issues/759)) ([0f29fa6](https://github.com/vymalo/another-agentic-system/commit/0f29fa6d8710229d11a6e394f1642c85c5fbac49))
+* **chart:** example alert rules for running out, off by default (ANR-339) ([65ec31a](https://github.com/vymalo/another-agentic-system/commit/65ec31ad535fc8758474c2f322ac587dbcbce3cb))
+* **chart:** orchestrator.replicas, a rolling update and a disruption budget above one ([#729](https://github.com/vymalo/another-agentic-system/issues/729)) ([1f930ae](https://github.com/vymalo/another-agentic-system/commit/1f930aea2394eae5656d7f1b91bd741922f2705c))
+* **chart:** the orchestrator's identity for OpenBao and CA bundles for the provisioner ([#770](https://github.com/vymalo/another-agentic-system/issues/770)) ([ccdd6cc](https://github.com/vymalo/another-agentic-system/commit/ccdd6ccc27787cb7d58232e753a367f6a9a578a6))
+* **child-sessions:** the card says what a helper takes, and a person edits or deletes a session (ANR-224) ([c0cd230](https://github.com/vymalo/another-agentic-system/commit/c0cd23023d8291e89f1daa6ea993d9f3ed30f3b8))
+* **config:** log.filter in the file, --check, and the chart on the file (ANR-959) ([#755](https://github.com/vymalo/another-agentic-system/issues/755)) ([80206bc](https://github.com/vymalo/another-agentic-system/commit/80206bc8f2c5618cfa8abdeb4b240a6a7d96c677))
+* **config:** the prompt statement's aud and signer, and the production refusals (ANR-1430) ([#709](https://github.com/vymalo/another-agentic-system/issues/709)) ([229baec](https://github.com/vymalo/another-agentic-system/commit/229baec6a1cdc839bba7ab630b844ca600f99c34))
+* **memory:** erase a person's notes and settings (ANR-314, WIP checkpoint) ([#751](https://github.com/vymalo/another-agentic-system/issues/751)) ([cf15021](https://github.com/vymalo/another-agentic-system/commit/cf15021f40dc0b6c5a7799a3899b467ba854ee79))
+* **memory:** the memory notes port, its testkit and the Postgres adapter (ANR-294) ([#662](https://github.com/vymalo/another-agentic-system/issues/662)) ([6a4efcb](https://github.com/vymalo/another-agentic-system/commit/6a4efcbc39afdbcb08810a350342be6b4928fe70))
+* **orchestrator:** suggestions as the third utility-model task (ANR-1407) ([8a5c263](https://github.com/vymalo/another-agentic-system/commit/8a5c2631c53cb9e7afb574fb217d9098ac7775ad))
+* **orchestrator:** the database pool is set from the configuration and the chart ([#728](https://github.com/vymalo/another-agentic-system/issues/728)) ([a7e2683](https://github.com/vymalo/another-agentic-system/commit/a7e2683ebb52a057ec0b1b98027e3e7c1ce12705))
+* **owners:** move every owner key to the sub, operator-driven and reversible (ANR-1524) ([6a681c4](https://github.com/vymalo/another-agentic-system/commit/6a681c420c7bd7c3553466c8b515600f11b79422))
+* **owners:** the dry run of the owner-key migration, and the map it reads (ANR-1523) ([0704a08](https://github.com/vymalo/another-agentic-system/commit/0704a08b166103c9475f5f86c6e5421d9160113e))
+* **provisioner:** send the person\x27s account in the agent form (ANR-1321) ([1839b91](https://github.com/vymalo/another-agentic-system/commit/1839b913d9c950bc0f86427e62133cb68163e8eb))
+* **provisioner:** the chart can configure a provisioner, and there is a factory kind (ANR-1655) ([#757](https://github.com/vymalo/another-agentic-system/issues/757)) ([7bafa90](https://github.com/vymalo/another-agentic-system/commit/7bafa90b11e9015d2a9dab86a3836116e619140b))
+* **statement:** the token's subject, and the leaf's end, bound the statement (ANR-1429) ([#747](https://github.com/vymalo/another-agentic-system/issues/747)) ([b0561f0](https://github.com/vymalo/another-agentic-system/commit/b0561f0e89ec0cee1920da21038b60b9e4ae5d99))
+* **store:** admission is one function in the commit\x27s transaction (ANR-1149) ([a9d89e8](https://github.com/vymalo/another-agentic-system/commit/a9d89e8463c32f5f291dd0e805813200092a159f))
+* **store:** bound a transaction\x27s statements with database.statementTimeoutMs (ANR-845) ([3a467be](https://github.com/vymalo/another-agentic-system/commit/3a467beac56d72944b6f9f8d55b70cc7490f92fd))
+* **store:** claims, watches and the park in PostgreSQL, ADR 0107 slice P3 (ANR-1372) ([ca06575](https://github.com/vymalo/another-agentic-system/commit/ca06575448f6accb80d5ba5199ef0313bd2e0f07))
+* **thread-tools:** a pasted key is checked, proved and kept (ANR-644) ([#742](https://github.com/vymalo/another-agentic-system/issues/742)) ([330934e](https://github.com/vymalo/another-agentic-system/commit/330934e40069f42c399501a91bd117020a7bc888))
+* **thread-tools:** the window tools open, look, act and close on the fake adapter (ANR-332) ([#661](https://github.com/vymalo/another-agentic-system/issues/661)) ([05d0e8c](https://github.com/vymalo/another-agentic-system/commit/05d0e8cc9b1703ba91616fdbd29a30d0630fb3d8))
+* **web:** name the stills that sit above half of the screenshot bound (ANR-1351) ([#659](https://github.com/vymalo/another-agentic-system/issues/659)) ([0dfb8ba](https://github.com/vymalo/another-agentic-system/commit/0dfb8bad6fea1b9f64c7282ddc303b481e8afed4))
+* **web:** suggestion chips under the last answer (ANR-1408) ([917e5c1](https://github.com/vymalo/another-agentic-system/commit/917e5c11557275dda252aa36493089bdb714ef46))
+* **web:** the person picks the interface language from the deployment's list (ANR-957) ([#667](https://github.com/vymalo/another-agentic-system/issues/667)) ([bbed34b](https://github.com/vymalo/another-agentic-system/commit/bbed34bd1dbef1d609ed0d5c4de1b9a209978375))
+* **web:** the screenshot bound is configuration with a documented default (ANR-Q149) ([#664](https://github.com/vymalo/another-agentic-system/issues/664)) ([92eff3b](https://github.com/vymalo/another-agentic-system/commit/92eff3b030ec06d2565678de4cfcd8cf97c7a9a5))
+* **web:** the screenshot bound's default is 0.1 % (owner's answer to ANR-Q149) ([#665](https://github.com/vymalo/another-agentic-system/issues/665)) ([3fd5ff3](https://github.com/vymalo/another-agentic-system/commit/3fd5ff339fe4e3354f89015355b486ddacb54fbb))
+
+
+### Bug Fixes
+
+* **agent-a2a:** one Payloads alias in the prompt-statement tests ([#737](https://github.com/vymalo/another-agentic-system/issues/737)) ([467a417](https://github.com/vymalo/another-agentic-system/commit/467a417396421ecbe1c4524957d905b13be4e7ba))
+* **api:** a signing client's fork and edit are checked for a prompt signature (ANR-1375) ([#694](https://github.com/vymalo/another-agentic-system/issues/694)) ([d4e78d0](https://github.com/vymalo/another-agentic-system/commit/d4e78d06a506d0891dd9ad28ca16a9e774d81917))
+* **api:** a Stop & send keeps its message\x27s prompt signature (ANR-1376) ([11e7c5e](https://github.com/vymalo/another-agentic-system/commit/11e7c5eaeafcb0e45849dcca138b8a918ee58f6e))
+* **api:** main compiles again and the fork carries the checked envelope (ANR-1375 follow-up) ([#697](https://github.com/vymalo/another-agentic-system/issues/697)) ([3b54a44](https://github.com/vymalo/another-agentic-system/commit/3b54a44ce2e932794d57a968580356005fc25774))
+* **chart:** regenerate the chat folder golden after the tools selection (ANR-394) ([b077261](https://github.com/vymalo/another-agentic-system/commit/b0772610942ab4b3471e6b8a235490cc1eab53e2))
+* **chart:** render the MCP protocol of a tool server from values ([#766](https://github.com/vymalo/another-agentic-system/issues/766)) ([2d8e551](https://github.com/vymalo/another-agentic-system/commit/2d8e5513134147b985d28323afcce06a59c0f233))
+* **chart:** the alert thresholds are read from the rule's expr block (ANR-1450) ([#710](https://github.com/vymalo/another-agentic-system/issues/710)) ([00d7aac](https://github.com/vymalo/another-agentic-system/commit/00d7aacce3c777a2ba38b80f86a290c4d4515fbe))
+* **chart:** write server.listen in the orchestrator's configuration ([#727](https://github.com/vymalo/another-agentic-system/issues/727)) ([eb5bc8c](https://github.com/vymalo/another-agentic-system/commit/eb5bc8c539cf0f01d1b2b9ced066eb8a11959755))
+* **compose:** one mock-injector block in the live override (ANR-1586) ([#740](https://github.com/vymalo/another-agentic-system/issues/740)) ([7d492bd](https://github.com/vymalo/another-agentic-system/commit/7d492bdb83b04a5a2eb5321570debacb740d0bc4))
+* **compose:** the live override puts the mock injector with the mocks (ANR-332 follow-up) ([#736](https://github.com/vymalo/another-agentic-system/issues/736)) ([6acc2b7](https://github.com/vymalo/another-agentic-system/commit/6acc2b7875c412a8814497bbfa59e36ab01ea11f))
+* **docs-check:** fail on a committed merge conflict (ANR-1359) ([a7036b0](https://github.com/vymalo/another-agentic-system/commit/a7036b0dd5c947317c8246257c98c322586aed63))
+* **docs:** name the three diagrams the accessible-name rule reached after they merged (ANR-1105) ([e48335a](https://github.com/vymalo/another-agentic-system/commit/e48335a67d0f4b68394ecec6e8094dd2838b7148))
+* **docs:** the current pin does have a real-image run of the child-sessions scenario (ANR-1377) ([027ae5c](https://github.com/vymalo/another-agentic-system/commit/027ae5c7a2010cef320ab6afac6c41c82f3d1d96))
+* **docs:** the suggestions example's history golden (ANR-1504) ([#720](https://github.com/vymalo/another-agentic-system/issues/720)) ([995af18](https://github.com/vymalo/another-agentic-system/commit/995af1818403e8a1b8e20fa0a505f4fa1ec70094))
+* **orchestrator:** the auth-limits test's Principal names no token subject (ANR-1429) ([#754](https://github.com/vymalo/another-agentic-system/issues/754)) ([1f2d64c](https://github.com/vymalo/another-agentic-system/commit/1f2d64cd661de8fb69ca83f0d7ee18eaaf90cbfd))
+* **orchestrator:** the lints toolchain 1.98's clippy adds (ANR-1404) ([#691](https://github.com/vymalo/another-agentic-system/issues/691)) ([5c20992](https://github.com/vymalo/another-agentic-system/commit/5c20992c4dee0a5f18271b2550bc527c11d2ec5a))
+* **ports:** an Anthropic key is not an OpenAI key ([#744](https://github.com/vymalo/another-agentic-system/issues/744)) ([1938cdb](https://github.com/vymalo/another-agentic-system/commit/1938cdb74ecd85509ae6faf4d583a16d60d5a869))
+* **ports:** bind the account before tokio::join! in the provisioner testkit (ANR-1404) ([#674](https://github.com/vymalo/another-agentic-system/issues/674)) ([213a7c6](https://github.com/vymalo/another-agentic-system/commit/213a7c61b78381c26a32390fa162e681f76d92dd))
+* **store-postgres:** drop the redundant FromSql import in codec's tests (ANR-1404) ([#701](https://github.com/vymalo/another-agentic-system/issues/701)) ([aca4611](https://github.com/vymalo/another-agentic-system/commit/aca4611b19e8d1759e18f84f0931cee51612cc30))
+* **store:** main compiles its test targets and the derived dev configs agree again ([be7f323](https://github.com/vymalo/another-agentic-system/commit/be7f323dab009a9956a2272d995128f9217bae56))
+* **store:** the usage reads begin REPEATABLE READ instead of setting it after a query (ANR-845) ([a572024](https://github.com/vymalo/another-agentic-system/commit/a572024ef418534410690334a7edbd91e167d7ab))
+* **test:** main's check and coder-e2e flakes, by their root causes ([#739](https://github.com/vymalo/another-agentic-system/issues/739)) ([1e67777](https://github.com/vymalo/another-agentic-system/commit/1e67777e355049fb2ceb5394cf9722c8dfdafe66))
+* **thread-token:** use as_chunks in the test, as the source already does ([b898f41](https://github.com/vymalo/another-agentic-system/commit/b898f4131863414a25048b109bf8dac45bbbb26d))
+
+
+### Refactoring
+
+* **orchestrator:** only tokio::sync, no std lock, once-cell or channel anywhere ([#765](https://github.com/vymalo/another-agentic-system/issues/765)) ([51cb262](https://github.com/vymalo/another-agentic-system/commit/51cb262440f38d03bd20d3380a018616ca96b45b))
+* **signed-request:** write and open the claims with cratestack-cose (ANR-1342) ([b2fb09c](https://github.com/vymalo/another-agentic-system/commit/b2fb09ca6cc310228d41129ead7b7474c50d39e8))
+
+
+### Documentation
+
+* adopt the AA-SSDLC skills ([#768](https://github.com/vymalo/another-agentic-system/issues/768)) ([5501534](https://github.com/vymalo/another-agentic-system/commit/5501534b5d0230f6c8e2e03927d122a7299ca732))
+* **adr:** suggestions are a third utility-model task (ANR-1406) ([1e3ad08](https://github.com/vymalo/another-agentic-system/commit/1e3ad08d3a7db42fd26e47af10c0df0edeee1956))
+* **adr:** what a helper-session start signs, and which clock checks iat (ANR-1424) ([#705](https://github.com/vymalo/another-agentic-system/issues/705)) ([0c66917](https://github.com/vymalo/another-agentic-system/commit/0c669177bb00ba9af0e45cecd4e9dac17e57e1f9))
+* **adr:** what ADR 0008's "nothing is cached" forbids, and what it does not (ANR-1702) ([#761](https://github.com/vymalo/another-agentic-system/issues/761)) ([132c590](https://github.com/vymalo/another-agentic-system/commit/132c5904467f2ff29f70ce7bd1750528085cea57))
+* **api:** a fork keeps the parent\x27s suggestions as history; its own jobs ask again (ANR-1510) ([acd51c6](https://github.com/vymalo/another-agentic-system/commit/acd51c61dcfb8d715b24fdebadbb0bd307834a0b))
+* **api:** a Reference to Extensions group and a checked status on every contract page (ANR-925) ([5de555d](https://github.com/vymalo/another-agentic-system/commit/5de555df98e51bd6bec4ba1be924197ea774f387))
+* **api:** make four extension statuses and pages say what is true (ANR-1377) ([76960e8](https://github.com/vymalo/another-agentic-system/commit/76960e8181231f6f654eacb4ef174e3d374d099b))
+* **api:** record the attachment decisions and the planned message contract (ANR-1433) ([36851a8](https://github.com/vymalo/another-agentic-system/commit/36851a801f1c3e100cc4a8e6aaccbfeec2847c93))
+* **api:** the prompt-statement/v1 contract page and its two index rows (ANR-1432) ([#725](https://github.com/vymalo/another-agentic-system/issues/725)) ([1df7d58](https://github.com/vymalo/another-agentic-system/commit/1df7d5856c59362ad0650234c3c04fda4bbc92e9))
+* **architecture:** a run is open while the thread is verifying too (ANR-1394) ([3699850](https://github.com/vymalo/another-agentic-system/commit/36998504934d25d73ab8951fada21b31f8dc51d6))
+* **child-sessions:** the start config, and the session config (ANR-1094) ([#702](https://github.com/vymalo/another-agentic-system/issues/702)) ([4050654](https://github.com/vymalo/another-agentic-system/commit/405065456af16e86a063f0e9bc1543b1162b4646))
+* **concepts:** the remaining terms, a diagram and the glossary (ANR-926) ([681d832](https://github.com/vymalo/another-agentic-system/commit/681d832fe5ae0d328b4eb5282264529dc22ae5cc))
+* **contributing:** the Contributing section and a Writing docs page (ANR-927) ([ee0d17a](https://github.com/vymalo/another-agentic-system/commit/ee0d17a868fe0bae976d0da52de37a8c43c5da87))
+* **contributing:** tokio-postgres, not sqlx, and one home for the docs rules (ANR-1411) ([9fa6a32](https://github.com/vymalo/another-agentic-system/commit/9fa6a32d77613d19042aa8d3af6931fcf65d1d71))
+* **decisions:** accept 0116 ([#771](https://github.com/vymalo/another-agentic-system/issues/771)) ([dd8d71f](https://github.com/vymalo/another-agentic-system/commit/dd8d71f2cb0d72fa815e020945f03e6c6e97e109))
+* **diagrams:** name every Mermaid diagram for a screen reader (ANR-1105) ([#668](https://github.com/vymalo/another-agentic-system/issues/668)) ([263194d](https://github.com/vymalo/another-agentic-system/commit/263194da7f0240b3109d3ad6dd61cb34794536fc))
+* docs for people and docs for agents live apart (ANR-1003) ([#735](https://github.com/vymalo/another-agentic-system/issues/735)) ([b95a118](https://github.com/vymalo/another-agentic-system/commit/b95a11869e4115bbd50b0b1d253e8a9aa54548ef))
+* **getting-started:** a real first success on the local stack (ANR-921) ([7e7cf6f](https://github.com/vymalo/another-agentic-system/commit/7e7cf6fdb566506f024f233781e11384e0b21b8e))
+* **getting-started:** the Deploy next step links the Guides page (ANR-1414) ([a2a2c6b](https://github.com/vymalo/another-agentic-system/commit/a2a2c6b3ae2bb82b72abc2fc584bd9b4b60a73ed))
+* **guides:** a Guides → Operate section for the day-2 work (ANR-924) ([#685](https://github.com/vymalo/another-agentic-system/issues/685)) ([afcac00](https://github.com/vymalo/another-agentic-system/commit/afcac00dcc9ca76fac5718f17ff95aa6b82859dc))
+* **guides:** read the Guides pages in layers (ANR-1421) ([#690](https://github.com/vymalo/another-agentic-system/issues/690)) ([b851c3c](https://github.com/vymalo/another-agentic-system/commit/b851c3ca42147a203f5120b899b5c951057203ce))
+* **guides:** the Deploy guide, from an empty cluster to a signed-in person (ANR-923) ([e1ec41a](https://github.com/vymalo/another-agentic-system/commit/e1ec41ad1a7c032aedf21570354040cd906c07af))
+* **questions:** a routed thread's mention and ask still reach the shared coder (ANR-1079) ([#658](https://github.com/vymalo/another-agentic-system/issues/658)) ([91c4975](https://github.com/vymalo/another-agentic-system/commit/91c497540a6d7fcc7f1d43130629b26bee35b8c8))
+* restructure the docs by AA-SSDLC ([#769](https://github.com/vymalo/another-agentic-system/issues/769)) ([5d941b6](https://github.com/vymalo/another-agentic-system/commit/5d941b6205c8b061f8baaa8bc1cf2dc8de1a4315))
+* **roadmap:** what is missing, incomplete and long, per repository ([#671](https://github.com/vymalo/another-agentic-system/issues/671)) ([5646ed3](https://github.com/vymalo/another-agentic-system/commit/5646ed3744c3a725817c86ae03a26248c080056a))
+* writing-docs.md states the two trees, and the ADR says it is built (ANR-1570) ([#741](https://github.com/vymalo/another-agentic-system/issues/741)) ([1001420](https://github.com/vymalo/another-agentic-system/commit/10014206485e803051ddccf9171e753af11aac22))
+
+
+### Tests
+
+* **agent-a2a:** a steer carries its own statement, and the statement is in no log line (ANR-1431) ([#734](https://github.com/vymalo/another-agentic-system/issues/734)) ([3764db9](https://github.com/vymalo/another-agentic-system/commit/3764db9aa68ad1d69382821509f99be5c03c07ab))
+* **chat:** the chat folder's first request stays under 5,000 tokens (ANR-394) ([#676](https://github.com/vymalo/another-agentic-system/issues/676)) ([18bd2be](https://github.com/vymalo/another-agentic-system/commit/18bd2be6fea8c83d09255027065c7081f6b1adeb))
+* **dev:** a child round is counted once in the person\x27s month (ANR-633) ([7f6ef63](https://github.com/vymalo/another-agentic-system/commit/7f6ef631b05d2448408a6810a5d02e96e034a45a))
+* **dev:** name a busy port, and prove two stacks do not share volumes (ANR-136) ([#698](https://github.com/vymalo/another-agentic-system/issues/698)) ([08c7e9f](https://github.com/vymalo/another-agentic-system/commit/08c7e9f6f38820e1c51f04072704f4334deddd61))
+* **dev:** the owner-key move on the API, under the sub claim (ANR-1525) ([e069b50](https://github.com/vymalo/another-agentic-system/commit/e069b50483480d7eae272c34a9869a582c9f95b0))
+* **dev:** the prompt statement on the real coder, behind a mock injector (ANR-1540) ([84ce4e2](https://github.com/vymalo/another-agentic-system/commit/84ce4e2243ff2e851436a351c07b2b152af5807a))
+* **dev:** the scenarios make v7 thread ids, so recent is creation order (ANR-1340) ([#695](https://github.com/vymalo/another-agentic-system/issues/695)) ([9b30afb](https://github.com/vymalo/another-agentic-system/commit/9b30afb7506a0ab1e611bee0879a4a792be207ef))
+* **dev:** the split scenario counts the agent's answer, not a late status run (ANR-1593) ([#743](https://github.com/vymalo/another-agentic-system/issues/743)) ([7bd06a2](https://github.com/vymalo/another-agentic-system/commit/7bd06a21d115ec496e2afeed4c7f5a3e54721a23))
+* **dev:** the suggestions scenario, and what a slow model costs (ANR-1409) ([3b124c3](https://github.com/vymalo/another-agentic-system/commit/3b124c3b7ca8e37930a4f50bcf5a5bc2c4a0c87a))
+* main's CI green again (sub-e2e map, live compose, shellcheck, stale core tests, digest) ([#733](https://github.com/vymalo/another-agentic-system/issues/733)) ([fe3b674](https://github.com/vymalo/another-agentic-system/commit/fe3b6742cb42b2739c38e4bd3503e09a07ac28db))
+* **ports:** a prefix another provider issues inside one of ours is refused (ANR-644) ([#749](https://github.com/vymalo/another-agentic-system/issues/749)) ([80942c5](https://github.com/vymalo/another-agentic-system/commit/80942c5c6012110fff2c5b307c6fb4b686d77b15))
+
+
+### Build System
+
+* **adam:** the stack's pin to adam-rs 5883708, with the chat's modes (ANR-983) ([#663](https://github.com/vymalo/another-agentic-system/issues/663)) ([58ccfd4](https://github.com/vymalo/another-agentic-system/commit/58ccfd43ba80a991e7a853349a6af98087b1c9cf))
+* internal crates come from the root workspace ([#748](https://github.com/vymalo/another-agentic-system/issues/748)) ([9c1aa6c](https://github.com/vymalo/another-agentic-system/commit/9c1aa6cd0664c2548c3eda2fb7cc440f41d9c594))
+* **orchestrator:** the workspace's Rust toolchain to 1.98 (ANR-1328) ([#655](https://github.com/vymalo/another-agentic-system/issues/655)) ([e9a4e7d](https://github.com/vymalo/another-agentic-system/commit/e9a4e7dd7549c3a8b56da24663e19f5e82dd09dd))
+* **rust:** cargo-deny in both workspaces, and one place for the versions (ANR-1602) ([#745](https://github.com/vymalo/another-agentic-system/issues/745)) ([a364836](https://github.com/vymalo/another-agentic-system/commit/a36483608812f7326c5fb1a16a9a5df5b603679e))
+
+
+### Continuous Integration
+
+* cancel only a closed pull request's own pull_request and push runs ([#746](https://github.com/vymalo/another-agentic-system/issues/746)) ([a79cecb](https://github.com/vymalo/another-agentic-system/commit/a79cecb6fc7869426f0c785fe729fc1f9053776d))
+* **orchestrator:** lint and test side by side, with check the one required status (ANR-1706) ([#760](https://github.com/vymalo/another-agentic-system/issues/760)) ([68b0ed2](https://github.com/vymalo/another-agentic-system/commit/68b0ed2d3b4ff7ca07e4ff0d52a90264dca027ea))
+* **orchestrator:** the check job's test build fits a runner's disk (ANR-1491) ([#712](https://github.com/vymalo/another-agentic-system/issues/712)) ([1c8c820](https://github.com/vymalo/another-agentic-system/commit/1c8c8209cb5a093fd2c3275eeebde250a7450d76))
+* **workflows:** decide which jobs run before the heavy ones (ANR-1682) ([#762](https://github.com/vymalo/another-agentic-system/issues/762)) ([afd1520](https://github.com/vymalo/another-agentic-system/commit/afd1520e34cf2c95a1a8bf35b968fef9172c74ba))
+
+
+### Chores
+
+* **deploy:** bump orchestrator to sha-3d42dfc ([4f1e14b](https://github.com/vymalo/another-agentic-system/commit/4f1e14b9aff67f372b4cf2f189e7a8c00e1da67d))
+* **deploy:** bump orchestrator to sha-51cb262 ([99d8532](https://github.com/vymalo/another-agentic-system/commit/99d85328599ffffe8354a5fc507c21048b176e3b))
+* **deploy:** bump orchestrator to sha-5ccb26b ([c706a96](https://github.com/vymalo/another-agentic-system/commit/c706a962766c2c706b4666a66eb6c876ad0257e3))
+* **deploy:** bump orchestrator to sha-68b0ed2 ([52328b2](https://github.com/vymalo/another-agentic-system/commit/52328b27caf71cadba9b0b297224e932dd317a52))
+* **deploy:** bump orchestrator to sha-7bafa90 ([b37b832](https://github.com/vymalo/another-agentic-system/commit/b37b832f03a49e406cd2b75a425b5119171d623d))
+* **deploy:** bump orchestrator to sha-80206bc ([74ad91a](https://github.com/vymalo/another-agentic-system/commit/74ad91a7f2a162ddfd31796fa99485125426fd42))
+* **deploy:** bump orchestrator to sha-a364836 ([c34d82c](https://github.com/vymalo/another-agentic-system/commit/c34d82c13adce77e429ab76c17a94edb30857f89))
+* **deploy:** bump web to sha-05d0e8c ([1c1b265](https://github.com/vymalo/another-agentic-system/commit/1c1b265561f5405f52aae9c2e67836e34f821631))
+* **deploy:** bump web to sha-0c66917 ([81c3896](https://github.com/vymalo/another-agentic-system/commit/81c38967ee8b4e02ffdd78e7e9d5d482bd49ce5a))
+* **deploy:** bump web to sha-8a5c263 ([b7c5c5f](https://github.com/vymalo/another-agentic-system/commit/b7c5c5f61feb3a9dce2a935156365ac39535c769))
+* **deploy:** bump web to sha-92e6a13 ([9d8fa8f](https://github.com/vymalo/another-agentic-system/commit/9d8fa8fc2735804cef2dbeb1eb2b7c1c75d956f4))
+* **deploy:** bump web to sha-995af18 ([8818061](https://github.com/vymalo/another-agentic-system/commit/88180618ab0dd7f064732122998f31e31ea78f9e))
+* **deploy:** bump web to sha-acd51c6 ([7f97304](https://github.com/vymalo/another-agentic-system/commit/7f97304da81d724c6b00c29a7740ed1880562043))
+* **deploy:** bump web to sha-afd1520 ([f951647](https://github.com/vymalo/another-agentic-system/commit/f9516476bd2c4d199a8bedea8fb2dfdf34838b94))
+* **deploy:** bump web to sha-e981ba4 ([09f9131](https://github.com/vymalo/another-agentic-system/commit/09f9131c5c70719ad28e695222a8d66ed50576d4))
+* **deps:** rmcp 3.9.0, the version that clears three RustSec advisories (ANR-1615) ([#750](https://github.com/vymalo/another-agentic-system/issues/750)) ([1de970d](https://github.com/vymalo/another-agentic-system/commit/1de970da6f07f7b2a7908b43b57c8293e7e43d0a))
+
 ## [0.10.0](https://github.com/vymalo/another-agentic-system/compare/v0.9.0...v0.10.0) (2026-11-27)
 
 

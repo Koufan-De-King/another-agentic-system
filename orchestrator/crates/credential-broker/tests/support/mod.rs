@@ -3,10 +3,11 @@
 //! suite of `orch-ports` runs against; and a tripwire that counts connections.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
@@ -211,7 +212,7 @@ struct State_ {
 
 struct Shared {
     default_origin: String,
-    state: Mutex<State_>,
+    state: Cell<State_>,
 }
 
 fn json_response(status: u16, body: &Value) -> Response {
@@ -265,10 +266,6 @@ fn basic_of(headers: &HeaderMap) -> Option<(String, String)> {
 }
 
 impl Shared {
-    fn lock(&self) -> MutexGuard<'_, State_> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn origin_in(&self, st: &State_) -> String {
         st.cfg
             .origin
@@ -284,7 +281,7 @@ impl Shared {
     }
 
     fn origin(&self) -> String {
-        self.origin_in(&self.lock())
+        self.state.with(|state| self.origin_in(state))
     }
 
     fn record(&self, method: &Method, uri: &Uri, headers: &HeaderMap, body: &[u8]) {
@@ -308,51 +305,55 @@ impl Shared {
                 None,
             )
         };
-        self.lock().seen.push(Seen {
-            method: method.to_string(),
-            path: uri.path().to_owned(),
-            query,
-            form,
-            json,
-            authorization: headers
-                .get(header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned),
+        self.state.with(|state| {
+            state.seen.push(Seen {
+                method: method.to_string(),
+                path: uri.path().to_owned(),
+                query,
+                form,
+                json,
+                authorization: headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned),
+            })
         });
     }
 
     fn resource_metadata_for(&self, resource: &str) -> Response {
-        let st = self.lock();
-        json_response(
-            200,
-            &json!({
-                "resource": resource,
-                "authorization_servers": [self.authorization_server_in(&st)],
-            }),
-        )
+        self.state.with(|st| {
+            json_response(
+                200,
+                &json!({
+                    "resource": resource,
+                    "authorization_servers": [self.authorization_server_in(st)],
+                }),
+            )
+        })
     }
 
     fn resource_metadata(&self, path: &str) -> Response {
-        let st = self.lock();
-        let origin = self.origin_in(&st);
-        let resource = st
-            .cfg
-            .declared_resource
-            .clone()
-            .unwrap_or_else(|| format!("{origin}{path}"));
-        json_response(
-            200,
-            &json!({
-                "resource": resource,
-                "authorization_servers": [self.authorization_server_in(&st)],
-                "scopes_supported": ["read", "write"],
-            }),
-        )
+        self.state.with(|st| {
+            let origin = self.origin_in(st);
+            let resource = st
+                .cfg
+                .declared_resource
+                .clone()
+                .unwrap_or_else(|| format!("{origin}{path}"));
+            json_response(
+                200,
+                &json!({
+                    "resource": resource,
+                    "authorization_servers": [self.authorization_server_in(st)],
+                    "scopes_supported": ["read", "write"],
+                }),
+            )
+        })
     }
 
     fn server_metadata(&self) -> Response {
-        let st = self.lock();
-        let origin = self.origin_in(&st);
+        self.state.with(|st| {
+        let origin = self.origin_in(st);
         let cfg = &st.cfg;
         let mut doc = json!({
             "issuer": cfg.declared_issuer.clone().unwrap_or_else(|| origin.clone()),
@@ -390,6 +391,7 @@ impl Shared {
             return chunked(doc.to_string().into_bytes(), pause);
         }
         json_response(200, &doc)
+    })
     }
 
     fn authorize(&self, uri: &Uri) -> Response {
@@ -403,64 +405,65 @@ impl Shared {
             .unwrap_or_default();
         let refuse = |why: &str| (StatusCode::BAD_REQUEST, why.to_owned()).into_response();
         let get = |name: &str| query.get(name).map(String::as_str).unwrap_or_default();
-        let mut st = self.lock();
-        let origin = self.origin_in(&st);
-        if get("response_type") != "code" {
-            return refuse("response_type must be code");
-        }
-        if get("code_challenge_method") != "S256" {
-            return refuse("code_challenge_method must be S256");
-        }
-        if get("code_challenge").len() < 43 {
-            return refuse("code_challenge is missing");
-        }
-        if get("state").is_empty() {
-            return refuse("state is missing");
-        }
-        let resource = get("resource");
-        let root = st.cfg.root_resource.clone();
-        if resource != format!("{origin}/mcp")
-            && resource != format!("{origin}/other")
-            && root.as_deref() != Some(resource)
-        {
-            return refuse("resource is missing or is not a protected resource of this server");
-        }
-        let client_id = get("client_id").to_owned();
-        let redirect_uri = get("redirect_uri").to_owned();
-        let known = st.cfg.accept_any_client
-            || st.cfg.pre_registered.as_deref() == Some(client_id.as_str())
-            || (st.cfg.cimd && client_id.starts_with("https://"))
-            || st
-                .clients
-                .get(&client_id)
-                .is_some_and(|c| c.redirect_uris.contains(&redirect_uri));
-        if !known {
-            return refuse("client_id is not a client of this server for this redirect_uri");
-        }
-        st.counter += 1;
-        let prefix = st.cfg.sentinel.clone().unwrap_or_default();
-        let code = format!("{prefix}code-{}", st.counter);
-        st.secrets_seen.push(code.clone());
-        st.codes.insert(
-            code.clone(),
-            Code {
-                client_id,
-                redirect_uri: redirect_uri.clone(),
-                challenge: get("code_challenge").to_owned(),
-                resource: resource.to_owned(),
-            },
-        );
-        let sep = if redirect_uri.contains('?') { '&' } else { '?' };
-        let mut location = format!(
-            "{redirect_uri}{sep}code={}&state={}",
-            urlencode(&code),
-            urlencode(get("state"))
-        );
-        if st.cfg.iss_sent {
-            let issuer = st.cfg.declared_issuer.clone().unwrap_or(origin);
-            location.push_str(&format!("&iss={}", urlencode(&issuer)));
-        }
-        (StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
+        self.state.with(|st| {
+            let origin = self.origin_in(st);
+            if get("response_type") != "code" {
+                return refuse("response_type must be code");
+            }
+            if get("code_challenge_method") != "S256" {
+                return refuse("code_challenge_method must be S256");
+            }
+            if get("code_challenge").len() < 43 {
+                return refuse("code_challenge is missing");
+            }
+            if get("state").is_empty() {
+                return refuse("state is missing");
+            }
+            let resource = get("resource");
+            let root = st.cfg.root_resource.clone();
+            if resource != format!("{origin}/mcp")
+                && resource != format!("{origin}/other")
+                && root.as_deref() != Some(resource)
+            {
+                return refuse("resource is missing or is not a protected resource of this server");
+            }
+            let client_id = get("client_id").to_owned();
+            let redirect_uri = get("redirect_uri").to_owned();
+            let known = st.cfg.accept_any_client
+                || st.cfg.pre_registered.as_deref() == Some(client_id.as_str())
+                || (st.cfg.cimd && client_id.starts_with("https://"))
+                || st
+                    .clients
+                    .get(&client_id)
+                    .is_some_and(|c| c.redirect_uris.contains(&redirect_uri));
+            if !known {
+                return refuse("client_id is not a client of this server for this redirect_uri");
+            }
+            st.counter += 1;
+            let prefix = st.cfg.sentinel.clone().unwrap_or_default();
+            let code = format!("{prefix}code-{}", st.counter);
+            st.secrets_seen.push(code.clone());
+            st.codes.insert(
+                code.clone(),
+                Code {
+                    client_id,
+                    redirect_uri: redirect_uri.clone(),
+                    challenge: get("code_challenge").to_owned(),
+                    resource: resource.to_owned(),
+                },
+            );
+            let sep = if redirect_uri.contains('?') { '&' } else { '?' };
+            let mut location = format!(
+                "{redirect_uri}{sep}code={}&state={}",
+                urlencode(&code),
+                urlencode(get("state"))
+            );
+            if st.cfg.iss_sent {
+                let issuer = st.cfg.declared_issuer.clone().unwrap_or(origin);
+                location.push_str(&format!("&iss={}", urlencode(&issuer)));
+            }
+            (StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
+        })
     }
 
     /// An OAuth error that, when a sentinel is planted, repeats it and everything it was sent.
@@ -541,175 +544,170 @@ impl Shared {
         // a request is counted when it arrives, not when the server gets round to it: a client
         // that gave up on a slow answer still asked
         let delay = {
-            let mut st = self.lock();
-            match form.get("grant_type").map(String::as_str) {
-                Some("authorization_code") => st.code_exchanges += 1,
-                Some("refresh_token") => st.refreshes += 1,
-                _ => {}
-            }
-            st.cfg.token_delay
+            self.state.with(|st| {
+                match form.get("grant_type").map(String::as_str) {
+                    Some("authorization_code") => st.code_exchanges += 1,
+                    Some("refresh_token") => st.refreshes += 1,
+                    _ => {}
+                }
+                st.cfg.token_delay
+            })
         };
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
         let basic = basic_of(headers);
-        let mut st = self.lock();
-        for name in ["code", "code_verifier", "refresh_token", "client_secret"] {
-            if let Some(v) = form.get(name) {
-                st.secrets_seen.push(v.clone());
-            }
-        }
-        if let Some((_, secret)) = &basic {
-            st.secrets_seen.push(secret.clone());
-        }
-        let client_id = form
-            .get("client_id")
-            .cloned()
-            .or_else(|| basic.as_ref().map(|(id, _)| id.clone()))
-            .unwrap_or_default();
-        // a client with a secret must authenticate with it
-        if let Some(expected) = st.clients.get(&client_id).and_then(|c| c.secret.clone()) {
-            let given = basic
-                .as_ref()
-                .map(|(_, s)| s.clone())
-                .or_else(|| form.get("client_secret").cloned());
-            if given.as_deref() != Some(expected.as_str()) {
-                return Self::error(&st, 401, "invalid_client", &form, basic.as_ref());
-            }
-        }
-        match form.get("grant_type").map(String::as_str) {
-            Some("authorization_code") => {
-                let Some(code) = form.get("code").and_then(|c| st.codes.remove(c)) else {
-                    return Self::error(&st, 400, "invalid_grant", &form, basic.as_ref());
-                };
-                let verifier = form.get("code_verifier").cloned().unwrap_or_default();
-                let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-                let ok = code.client_id == client_id
-                    && form.get("redirect_uri") == Some(&code.redirect_uri)
-                    && form.get("resource") == Some(&code.resource)
-                    && challenge == code.challenge;
-                if !ok {
-                    return Self::error(&st, 400, "invalid_grant", &form, basic.as_ref());
+        self.state.with(|st| {
+            for name in ["code", "code_verifier", "refresh_token", "client_secret"] {
+                if let Some(v) = form.get(name) {
+                    st.secrets_seen.push(v.clone());
                 }
-                let doc = self.issue(&mut st, &client_id, &code.resource, true, None);
-                json_response(200, &doc)
             }
-            Some("refresh_token") => {
-                match st.cfg.refresh {
-                    RefreshOutcome::InvalidGrant => {
-                        return Self::error(&st, 400, "invalid_grant", &form, basic.as_ref());
+            if let Some((_, secret)) = &basic {
+                st.secrets_seen.push(secret.clone());
+            }
+            let client_id = form
+                .get("client_id")
+                .cloned()
+                .or_else(|| basic.as_ref().map(|(id, _)| id.clone()))
+                .unwrap_or_default();
+            // a client with a secret must authenticate with it
+            if let Some(expected) = st.clients.get(&client_id).and_then(|c| c.secret.clone()) {
+                let given = basic
+                    .as_ref()
+                    .map(|(_, s)| s.clone())
+                    .or_else(|| form.get("client_secret").cloned());
+                if given.as_deref() != Some(expected.as_str()) {
+                    return Self::error(st, 401, "invalid_client", &form, basic.as_ref());
+                }
+            }
+            match form.get("grant_type").map(String::as_str) {
+                Some("authorization_code") => {
+                    let Some(code) = form.get("code").and_then(|c| st.codes.remove(c)) else {
+                        return Self::error(st, 400, "invalid_grant", &form, basic.as_ref());
+                    };
+                    let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+                    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+                    let ok = code.client_id == client_id
+                        && form.get("redirect_uri") == Some(&code.redirect_uri)
+                        && form.get("resource") == Some(&code.resource)
+                        && challenge == code.challenge;
+                    if !ok {
+                        return Self::error(st, 400, "invalid_grant", &form, basic.as_ref());
                     }
-                    RefreshOutcome::ServerError => {
-                        let mut text = st.cfg.sentinel.clone().unwrap_or_default();
-                        for name in ["refresh_token", "client_secret"] {
-                            if let Some(v) = form.get(name) {
-                                text.push_str(&format!(" {name}={v}"));
-                            }
+                    let doc = self.issue(st, &client_id, &code.resource, true, None);
+                    json_response(200, &doc)
+                }
+                Some("refresh_token") => {
+                    match st.cfg.refresh {
+                        RefreshOutcome::InvalidGrant => {
+                            return Self::error(st, 400, "invalid_grant", &form, basic.as_ref());
                         }
-                        return (StatusCode::INTERNAL_SERVER_ERROR, text).into_response();
+                        RefreshOutcome::ServerError => {
+                            let mut text = st.cfg.sentinel.clone().unwrap_or_default();
+                            for name in ["refresh_token", "client_secret"] {
+                                if let Some(v) = form.get(name) {
+                                    text.push_str(&format!(" {name}={v}"));
+                                }
+                            }
+                            return (StatusCode::INTERNAL_SERVER_ERROR, text).into_response();
+                        }
+                        RefreshOutcome::Succeeds => {}
                     }
-                    RefreshOutcome::Succeeds => {}
-                }
-                if let Some(code) = st.cfg.refresh_error.clone() {
-                    return Self::error(&st, 400, &code, &form, basic.as_ref());
-                }
-                let presented = form.get("refresh_token").cloned().unwrap_or_default();
-                let Some(token) = st.refresh_tokens.get(&presented).cloned() else {
-                    return Self::error(&st, 400, "invalid_grant", &form, basic.as_ref());
-                };
-                if token.client_id != client_id || form.get("resource") != Some(&token.resource) {
-                    return Self::error(&st, 400, "invalid_target", &form, basic.as_ref());
-                }
-                if st.cfg.reuse_detection {
-                    // RFC 9700, 4.14.2: the token of the family that is current rotates; one that
-                    // was invalidated, presented again, revokes the family
-                    let family = st.families.get_mut(&token.family).expect("a family");
-                    if family.revoked {
-                        return Self::error(&st, 400, "invalid_grant", &form, basic.as_ref());
+                    if let Some(code) = st.cfg.refresh_error.clone() {
+                        return Self::error(st, 400, &code, &form, basic.as_ref());
                     }
-                    if family.current != presented {
-                        family.revoked = true;
-                        return Self::error(&st, 400, "invalid_grant", &form, basic.as_ref());
+                    let presented = form.get("refresh_token").cloned().unwrap_or_default();
+                    let Some(token) = st.refresh_tokens.get(&presented).cloned() else {
+                        return Self::error(st, 400, "invalid_grant", &form, basic.as_ref());
+                    };
+                    if token.client_id != client_id || form.get("resource") != Some(&token.resource)
+                    {
+                        return Self::error(st, 400, "invalid_target", &form, basic.as_ref());
                     }
-                    let doc = self.issue(
-                        &mut st,
-                        &client_id,
-                        &token.resource,
-                        true,
-                        Some(token.family),
-                    );
-                    return json_response(200, &doc);
+                    if st.cfg.reuse_detection {
+                        // RFC 9700, 4.14.2: the token of the family that is current rotates; one that
+                        // was invalidated, presented again, revokes the family
+                        let family = st.families.get_mut(&token.family).expect("a family");
+                        if family.revoked {
+                            return Self::error(st, 400, "invalid_grant", &form, basic.as_ref());
+                        }
+                        if family.current != presented {
+                            family.revoked = true;
+                            return Self::error(st, 400, "invalid_grant", &form, basic.as_ref());
+                        }
+                        let doc =
+                            self.issue(st, &client_id, &token.resource, true, Some(token.family));
+                        return json_response(200, &doc);
+                    }
+                    let rotate = st.cfg.rotate_refresh;
+                    let doc =
+                        self.issue(st, &client_id, &token.resource, rotate, Some(token.family));
+                    json_response(200, &doc)
                 }
-                let rotate = st.cfg.rotate_refresh;
-                let doc = self.issue(
-                    &mut st,
-                    &client_id,
-                    &token.resource,
-                    rotate,
-                    Some(token.family),
-                );
-                json_response(200, &doc)
+                _ => Self::error(st, 400, "unsupported_grant_type", &form, basic.as_ref()),
             }
-            _ => Self::error(&st, 400, "unsupported_grant_type", &form, basic.as_ref()),
-        }
+        })
     }
 
     fn register(&self, body: &[u8]) -> Response {
-        let mut st = self.lock();
-        let Ok(request) = serde_json::from_slice::<Value>(body) else {
-            return json_response(400, &json!({"error": "invalid_client_metadata"}));
-        };
-        let redirect_uris: Vec<String> = request["redirect_uris"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if redirect_uris.is_empty() {
-            return json_response(400, &json!({"error": "invalid_redirect_uri"}));
-        }
-        st.counter += 1;
-        let client_id = format!("dcr-client-{}", st.counter);
-        let mut doc = json!({
-            "client_id": client_id,
-            "client_name": request["client_name"],
-            "redirect_uris": redirect_uris,
-            "token_endpoint_auth_method": "none",
-        });
-        let mut secret = None;
-        if st.cfg.registration_secret {
-            let value = format!(
-                "{}dcr-secret-{}",
-                st.cfg.sentinel.clone().unwrap_or_default(),
-                st.counter
+        self.state.with(|st| {
+            let Ok(request) = serde_json::from_slice::<Value>(body) else {
+                return json_response(400, &json!({"error": "invalid_client_metadata"}));
+            };
+            let redirect_uris: Vec<String> = request["redirect_uris"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if redirect_uris.is_empty() {
+                return json_response(400, &json!({"error": "invalid_redirect_uri"}));
+            }
+            st.counter += 1;
+            let client_id = format!("dcr-client-{}", st.counter);
+            let mut doc = json!({
+                "client_id": client_id,
+                "client_name": request["client_name"],
+                "redirect_uris": redirect_uris,
+                "token_endpoint_auth_method": "none",
+            });
+            let mut secret = None;
+            if st.cfg.registration_secret {
+                let value = format!(
+                    "{}dcr-secret-{}",
+                    st.cfg.sentinel.clone().unwrap_or_default(),
+                    st.counter
+                );
+                st.secrets_seen.push(value.clone());
+                doc["client_secret"] = json!(value);
+                doc["client_secret_expires_at"] = json!(0);
+                doc["token_endpoint_auth_method"] = json!("client_secret_basic");
+                secret = Some(value);
+            }
+            st.clients.insert(
+                client_id,
+                Client {
+                    redirect_uris,
+                    secret,
+                },
             );
-            st.secrets_seen.push(value.clone());
-            doc["client_secret"] = json!(value);
-            doc["client_secret_expires_at"] = json!(0);
-            doc["token_endpoint_auth_method"] = json!("client_secret_basic");
-            secret = Some(value);
-        }
-        st.clients.insert(
-            client_id,
-            Client {
-                redirect_uris,
-                secret,
-            },
-        );
-        json_response(201, &doc)
+            json_response(201, &doc)
+        })
     }
 
     fn revoke(&self, body: &[u8]) -> Response {
         let form: HashMap<String, String> =
             url::form_urlencoded::parse(body).into_owned().collect();
-        let mut st = self.lock();
-        st.revocations += 1;
-        if let Some(token) = form.get("token") {
-            st.secrets_seen.push(token.clone());
-        }
-        status_only(st.cfg.revocation_status)
+        self.state.with(|st| {
+            st.revocations += 1;
+            if let Some(token) = form.get("token") {
+                st.secrets_seen.push(token.clone());
+            }
+            status_only(st.cfg.revocation_status)
+        })
     }
 }
 
@@ -729,8 +727,9 @@ async fn handle(
     let is_metadata = path.starts_with("/.well-known/");
     if is_metadata {
         let (redirect, delay) = {
-            let st = shared.lock();
-            (st.cfg.redirect_metadata_to.clone(), st.cfg.metadata_delay)
+            shared
+                .state
+                .with(|st| (st.cfg.redirect_metadata_to.clone(), st.cfg.metadata_delay))
         };
         if let Some(target) = redirect {
             return (StatusCode::FOUND, [(header::LOCATION, target)]).into_response();
@@ -745,14 +744,14 @@ async fn handle(
             shared.resource_metadata("/other")
         }
         ("GET", "/.well-known/oauth-protected-resource") => {
-            let root = shared.lock().cfg.root_resource.clone();
+            let root = shared.state.with(|state| state.cfg.root_resource.clone());
             match root {
                 Some(resource) => shared.resource_metadata_for(&resource),
                 None => status_only(404),
             }
         }
         ("GET", "/.well-known/oauth-authorization-server") => {
-            if shared.lock().cfg.oidc_only {
+            if shared.state.with(|state| state.cfg.oidc_only) {
                 status_only(404)
             } else {
                 shared.server_metadata()
@@ -784,7 +783,7 @@ impl MockAs {
         let addr = listener.local_addr().unwrap();
         let shared = Arc::new(Shared {
             default_origin: format!("http://{addr}"),
-            state: Mutex::new(State_::default()),
+            state: Cell::new(State_::default()),
         });
         let app = Router::new().fallback(handle).with_state(shared.clone());
         let task = tokio::spawn(async move {
@@ -810,11 +809,11 @@ impl MockAs {
     }
 
     pub fn configure<R>(&self, f: impl FnOnce(&mut Cfg) -> R) -> R {
-        f(&mut self.shared.lock().cfg)
+        self.shared.state.with(|state| f(&mut state.cfg))
     }
 
     pub fn seen(&self) -> Vec<Seen> {
-        self.shared.lock().seen.clone()
+        self.shared.state.with(|state| state.seen.clone())
     }
 
     pub fn seen_on(&self, path: &str) -> Vec<Seen> {
@@ -822,16 +821,15 @@ impl MockAs {
     }
 
     pub fn requests(&self) -> AsRequests {
-        let st = self.shared.lock();
-        AsRequests {
+        self.shared.state.with(|st| AsRequests {
             code_exchanges: st.code_exchanges,
             refreshes: st.refreshes,
             revocations: st.revocations,
-        }
+        })
     }
 
     pub fn secrets_seen(&self) -> Vec<String> {
-        self.shared.lock().secrets_seen.clone()
+        self.shared.state.with(|state| state.secrets_seen.clone())
     }
 }
 
@@ -1006,7 +1004,7 @@ impl<S: SecretStore> SecretStore for Interleaved<S> {
 pub struct FailRotate<S> {
     inner: S,
     rotates: Arc<AtomicUsize>,
-    failing: Arc<Mutex<Vec<usize>>>,
+    failing: Arc<Cell<Vec<usize>>>,
 }
 
 impl<S> FailRotate<S> {
@@ -1021,7 +1019,7 @@ impl<S> FailRotate<S> {
     /// From now, the `n`th call of `rotate` (the first is 1) for each `n` in `failing` fails.
     pub fn arm(&self, failing: &[usize]) {
         self.rotates.store(0, Ordering::SeqCst);
-        *self.failing.lock().unwrap_or_else(PoisonError::into_inner) = failing.to_vec();
+        self.failing.with(|state| *state = failing.to_vec());
     }
 
     /// How many calls of `rotate` there were since `arm`.
@@ -1060,11 +1058,7 @@ impl<S: SecretStore> SecretStore for FailRotate<S> {
         material: &SecretMaterial,
     ) -> Result<SecretVersion, SecretError> {
         let n = self.rotates.fetch_add(1, Ordering::SeqCst) + 1;
-        let fails = self
-            .failing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&n);
+        let fails = self.failing.with(|state| state.contains(&n));
         if fails {
             return Err(SecretError::unavailable("the store stumbled"));
         }
@@ -1237,14 +1231,11 @@ impl<D: UserToolServerStore> UserToolServerStore for PausedAfterReplace<D> {
 
 /// What a `tracing` subscriber wrote, to search for a phrase or a secret.
 #[derive(Clone, Default)]
-pub struct Captured(Arc<Mutex<Vec<u8>>>);
+pub struct Captured(Arc<Cell<Vec<u8>>>);
 
 impl std::io::Write for Captured {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(buf);
+        self.0.with(|state| state.extend_from_slice(buf));
         Ok(buf.len())
     }
 
@@ -1285,7 +1276,7 @@ impl Captured {
     }
 
     pub fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap_or_else(PoisonError::into_inner)).into_owned()
+        String::from_utf8_lossy(&self.0.get()).into_owned()
     }
 }
 

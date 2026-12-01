@@ -28,8 +28,19 @@ svc=$(kc -n envoy-gateway-system get svc -l gateway.envoyproxy.io/owning-gateway
 
 # its output is kept: when the tunnel dies, why it died is the only useful line in the log
 pf_log=$(mktemp)
-kc -n envoy-gateway-system port-forward "svc/$svc" 18080:80 >"$pf_log" 2>&1 &
-pf=$!
+# The controller rolls the gateway's Deployment once more when the routes and policies land, and a port-forward bound to
+# the pod that rolled away dies ("network namespace for sandbox ... is closed", seen 2026-11-30). So: wait for the
+# rollout to finish, forward to the Service, and start the tunnel again whenever it has died.
+for dep in $(kc -n envoy-gateway-system get deploy -l gateway.envoyproxy.io/owning-gateway-name=spike -o name); do
+  kc -n envoy-gateway-system rollout status "$dep" --timeout=5m
+done
+pf=""
+start_pf() {
+  [ -z "$pf" ] || kill "$pf" 2>/dev/null || true
+  kc -n envoy-gateway-system port-forward "svc/$svc" 18080:80 >>"$pf_log" 2>&1 &
+  pf=$!
+}
+start_pf
 # WireMock's own admin API, straight to its Service: the journal is what the gateway actually received.
 kc -n default port-forward svc/spike-gateway 18081:80 >/dev/null 2>&1 &
 pf2=$!
@@ -88,6 +99,7 @@ ready=0
 for _ in $(seq 1 90); do
   code=$(request -H 'X-Run-Id: warmup' -d '{"model":"spike-model","messages":[]}' || true)
   curl -fsS http://127.0.0.1:18081/__admin/health >/dev/null 2>&1 || code=""
+  case "$code" in ""|000) kill -0 "$pf" 2>/dev/null || start_pf ;; esac
   case "$code" in ""|000|5??) sleep 2 ;; *) ready=1; break ;; esac
 done
 [ "$ready" = 1 ] || { echo "spike.sh: the gateway's port-forward said:" >&2; cat "$pf_log" >&2; fail "the gateway did not answer within 180s (last status: ${code:-none})"; }

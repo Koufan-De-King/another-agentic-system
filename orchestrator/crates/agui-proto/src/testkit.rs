@@ -11,7 +11,7 @@
 //! The assertion functions panic, by design; the `*_errors` functions return the messages.
 #![allow(clippy::expect_used)]
 
-use std::sync::OnceLock;
+use orch_cell::OnceCell;
 
 use jsonschema::Validator;
 use serde_json::Value;
@@ -20,8 +20,10 @@ use crate::{AgentCapabilities, Event, RunAgentInput, SCHEMA_1_0};
 
 /// The vendored schema, parsed once.
 pub fn schema() -> &'static Value {
-    static SCHEMA: OnceLock<Value> = OnceLock::new();
-    SCHEMA.get_or_init(|| serde_json::from_str(SCHEMA_1_0).expect("vendored schema is JSON"))
+    static SCHEMA: OnceCell<Value> = OnceCell::const_new();
+    orch_cell::get_or_init(&SCHEMA, || {
+        serde_json::from_str(SCHEMA_1_0).expect("vendored schema is JSON")
+    })
 }
 
 /// A validator for one entry point of the schema. The file's own root `$ref` is `#/$defs/Event`;
@@ -37,18 +39,18 @@ fn validator_for(entry: &str) -> Validator {
 }
 
 fn event_validator() -> &'static Validator {
-    static V: OnceLock<Validator> = OnceLock::new();
-    V.get_or_init(|| validator_for("Event"))
+    static V: OnceCell<Validator> = OnceCell::const_new();
+    orch_cell::get_or_init(&V, || validator_for("Event"))
 }
 
 fn input_validator() -> &'static Validator {
-    static V: OnceLock<Validator> = OnceLock::new();
-    V.get_or_init(|| validator_for("RunAgentInput"))
+    static V: OnceCell<Validator> = OnceCell::const_new();
+    orch_cell::get_or_init(&V, || validator_for("RunAgentInput"))
 }
 
 fn capabilities_validator() -> &'static Validator {
-    static V: OnceLock<Validator> = OnceLock::new();
-    V.get_or_init(|| validator_for("AgentCapabilities"))
+    static V: OnceCell<Validator> = OnceCell::const_new();
+    orch_cell::get_or_init(&V, || validator_for("AgentCapabilities"))
 }
 
 fn errors(validator: &Validator, instance: &Value) -> Vec<String> {

@@ -9,8 +9,9 @@
 //! ([`MemoryToolServers::seen`]). It is the reference implementation of the tool-server testkit
 //! and what the relay's unit tests will play a server with.
 
+use orch_cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
@@ -151,7 +152,7 @@ struct State {
 /// holds another. A URL no server was added at is a server nobody answers for.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryToolServers {
-    state: Arc<Mutex<State>>,
+    state: Arc<Cell<State>>,
 }
 
 impl MemoryToolServers {
@@ -160,30 +161,31 @@ impl MemoryToolServers {
         Self::default()
     }
 
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Serves `server` at `url`, in place of any server there.
     pub fn add(&self, url: impl Into<String>, server: MemoryToolServer) {
-        self.state().servers.insert(url.into(), server);
+        self.state
+            .with(|state| state.servers.insert(url.into(), server));
     }
 
     /// Takes the server at `url` down (`true`): until it is put back up nobody answers for it.
     pub fn set_down(&self, url: &str, down: bool) {
-        if let Some(server) = self.state().servers.get_mut(url) {
-            server.down = down;
-        }
+        self.state.with(|state| {
+            if let Some(server) = state.servers.get_mut(url) {
+                server.down = down;
+            }
+        });
     }
 
     /// What the server at `url` was asked since it was added, oldest first; requests it refused for
     /// their credentials are not in it.
     pub fn seen(&self, url: &str) -> Vec<SeenRequest> {
-        self.state()
-            .servers
-            .get(url)
-            .map(|s| s.seen.clone())
-            .unwrap_or_default()
+        self.state.with(|state| {
+            state
+                .servers
+                .get(url)
+                .map(|s| s.seen.clone())
+                .unwrap_or_default()
+        })
     }
 
     /// What the script says, for the server at the endpoint's URL, or why it cannot say.
@@ -193,40 +195,41 @@ impl MemoryToolServers {
         method: &str,
         call: Option<&ToolCall>,
     ) -> Result<Answer, ToolServerError> {
-        let mut state = self.state();
-        let server = state
-            .servers
-            .get_mut(&endpoint.url)
-            .filter(|s| !s.down)
-            .ok_or_else(|| ToolServerError::unreachable("nothing answers there"))?;
-        if !server.accepts(endpoint) {
-            return Err(ToolServerError::Unauthenticated);
-        }
-        server.seen.push(SeenRequest {
-            method: method.to_owned(),
-            name: call.map(|c| c.name.clone()),
-            arguments: call.map(|c| c.arguments.clone()),
-            meta: call.and_then(|c| c.meta.clone()),
-            bearer: endpoint.bearer.as_ref().map(|b| b.expose().to_owned()),
-            headers: endpoint
-                .headers
-                .iter()
-                .map(|(n, v)| (n.to_ascii_lowercase(), v.expose().to_owned()))
-                .collect(),
-        });
-        match call {
-            None => Ok(Answer::Tools(
-                server.tools.iter().map(|(def, _)| def.clone()).collect(),
-            )),
-            Some(call) => {
-                let (_, script) = server
-                    .tools
-                    .iter()
-                    .find(|(def, _)| def.name == call.name)
-                    .ok_or_else(|| ToolServerError::remote(-32602, "unknown tool"))?;
-                Ok(Answer::Script(script.clone()))
+        self.state.with(|state| {
+            let server = state
+                .servers
+                .get_mut(&endpoint.url)
+                .filter(|s| !s.down)
+                .ok_or_else(|| ToolServerError::unreachable("nothing answers there"))?;
+            if !server.accepts(endpoint) {
+                return Err(ToolServerError::Unauthenticated);
             }
-        }
+            server.seen.push(SeenRequest {
+                method: method.to_owned(),
+                name: call.map(|c| c.name.clone()),
+                arguments: call.map(|c| c.arguments.clone()),
+                meta: call.and_then(|c| c.meta.clone()),
+                bearer: endpoint.bearer.as_ref().map(|b| b.expose().to_owned()),
+                headers: endpoint
+                    .headers
+                    .iter()
+                    .map(|(n, v)| (n.to_ascii_lowercase(), v.expose().to_owned()))
+                    .collect(),
+            });
+            match call {
+                None => Ok(Answer::Tools(
+                    server.tools.iter().map(|(def, _)| def.clone()).collect(),
+                )),
+                Some(call) => {
+                    let (_, script) = server
+                        .tools
+                        .iter()
+                        .find(|(def, _)| def.name == call.name)
+                        .ok_or_else(|| ToolServerError::remote(-32602, "unknown tool"))?;
+                    Ok(Answer::Script(script.clone()))
+                }
+            }
+        })
     }
 }
 

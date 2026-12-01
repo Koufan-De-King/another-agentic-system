@@ -1327,6 +1327,30 @@ pub trait ThreadStore:
         }
     }
 
+    /// [`create_thread`](Self::create_thread), made only while `new`'s owner has fewer than
+    /// `limit` unfinished jobs (ADR 0081, decision 3): a thread's first message is a job like any
+    /// other, so the guard sits in the transaction that creates the thread and its first
+    /// delegation, never in a count before a create. Two first messages at once for a person with
+    /// one place admit one and refuse the other ([`Admission::NoRoom`], nothing written).
+    ///
+    /// **Provided**: the default creates with no limit, so an implementer that has not written the
+    /// guard keeps compiling and enforces nothing. Every store of this repository overrides it.
+    fn admit_create_thread(
+        &self,
+        limit: u32,
+        new: NewThreadRecord,
+        first: Commit,
+    ) -> impl Future<Output = Result<Admission, StoreError>> + Send {
+        let _ = limit;
+        async move {
+            self.create_thread(new, first)
+                .await
+                .map(|(thread, events)| {
+                    Admission::Admitted(CommitOutcome::Applied { thread, events })
+                })
+        }
+    }
+
     /// Events with `seq > after`, oldest first.
     fn list_events(
         &self,

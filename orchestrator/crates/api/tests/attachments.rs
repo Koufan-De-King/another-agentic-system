@@ -16,9 +16,10 @@
 //!   upload and for the read.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -47,7 +48,7 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01";
 struct Counts {
     puts: AtomicUsize,
     /// `put` per key, so "stored once" is the number of keys and not the number of requests.
-    by_key: Mutex<BTreeMap<String, usize>>,
+    by_key: Cell<BTreeMap<String, usize>>,
 }
 
 /// The in-memory artifact store, counting what the attachment route did to it.
@@ -86,13 +87,9 @@ impl ArtifactStore for Counting {
         meta: &ArtifactMeta,
     ) -> Result<(), ArtifactError> {
         self.counts.puts.fetch_add(1, Ordering::SeqCst);
-        *self
-            .counts
+        self.counts
             .by_key
-            .lock()
-            .unwrap()
-            .entry(key.to_string())
-            .or_default() += 1;
+            .with(|state| *state.entry(key.to_string()).or_default() += 1);
         self.inner.put(key, bytes, meta).await
     }
 
@@ -441,8 +438,11 @@ async fn the_same_bytes_are_one_object_and_the_answer_is_its_hash() {
     assert_eq!(second.json()["sha256"], sha.as_str());
     assert_eq!(h.bucket.objects(), 1, "the content's hash is the key");
     assert_eq!(
-        h.bucket.counts.by_key.lock().unwrap().get(&key.to_string()),
-        Some(&2),
+        h.bucket
+            .counts
+            .by_key
+            .with(|state| state.get(&key.to_string()).copied()),
+        Some(2),
         "both requests wrote the one object of that key"
     );
 

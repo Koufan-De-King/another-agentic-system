@@ -370,17 +370,17 @@ async fn an_issuer_with_a_trailing_slash_is_discovered_without_a_double_slash() 
 #[tokio::test]
 async fn only_one_terminating_slash_of_the_issuer_is_removed_to_find_the_discovery_document() {
     // OpenID Connect Discovery 1.0, 4: "a terminating /" is removed, one, and the path is appended.
-    let paths = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let paths = Arc::new(orch_cell::Cell::new(Vec::<String>::new()));
     let seen = Arc::clone(&paths);
     let base = odd_issuer(move |_| {
         Router::new().fallback(move |uri: axum::http::Uri| {
-            seen.lock().unwrap().push(uri.path().to_owned());
+            seen.with(|state| state.push(uri.path().to_owned()));
             async { StatusCode::NOT_FOUND }
         })
     })
     .await;
     for slashes in ["", "/", "//", "///"] {
-        paths.lock().unwrap().clear();
+        paths.with(|state| state.clear());
         let auth = JwtAuth::new(odd_config(&format!("{base}{slashes}"))).unwrap();
         let error = auth.ready().await.unwrap_err();
         assert!(matches!(error, AuthError::Unavailable { .. }), "{error:?}");
@@ -389,7 +389,7 @@ async fn only_one_terminating_slash_of_the_issuer_is_removed_to_find_the_discove
             slashes.strip_prefix('/').unwrap_or("")
         );
         assert_eq!(
-            *paths.lock().unwrap(),
+            paths.get(),
             [expected],
             "{} terminating slashes",
             slashes.len()

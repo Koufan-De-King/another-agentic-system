@@ -1,5 +1,6 @@
+use orch_cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
@@ -132,16 +133,16 @@ struct Purge {
 /// application instances "on the same database".
 #[derive(Clone, Default)]
 pub struct MemoryStore {
-    inner: Arc<Mutex<Inner>>,
+    inner: Arc<Cell<Inner>>,
     /// Serialises [`ThreadStore::admit_commit`]: the count and the commit are one step.
     admission: Arc<tokio::sync::Mutex<()>>,
     search_control: Arc<SearchControl>,
     /// The prompt library (ADR 0070): every person's prompts and what is shared with whom.
-    pub(super) prompts: Arc<Mutex<super::prompts::PromptShelf>>,
+    pub(super) prompts: Arc<Cell<super::prompts::PromptShelf>>,
     /// The team presets (ADR 0074): every person's saved teams.
-    pub(super) team_presets: Arc<Mutex<super::teams::TeamShelf>>,
+    pub(super) team_presets: Arc<Cell<super::teams::TeamShelf>>,
     /// The memory notes and grants (ADR 0091): every person's own.
-    pub(super) memory_notes: Arc<Mutex<super::notes::NoteShelf>>,
+    pub(super) memory_notes: Arc<Cell<super::notes::NoteShelf>>,
 }
 
 /// Test hooks of [`ThreadSearch::search_threads`]: a search can be made to fail as an unreachable store
@@ -181,10 +182,11 @@ impl MemoryStore {
     /// loop, `|| StoreError::unavailable(..)` simulates an outage. A running dispatcher commits
     /// too and would consume them: use it where nothing else writes.
     pub fn fail_next_commits(&self, n: usize, error: impl Fn() -> StoreError) {
-        let mut inner = self.lock();
-        for _ in 0..n {
-            inner.commit_faults.push_back(error());
-        }
+        self.inner.with(|inner| {
+            for _ in 0..n {
+                inner.commit_faults.push_back(error());
+            }
+        })
     }
 
     /// Before the next `commit`, `commit` is applied to `thread` at its version then, as by a
@@ -193,7 +195,8 @@ impl MemoryStore {
     /// uses to put another writer between a read and a write. A running dispatcher commits too
     /// and would consume it: use it where nothing else writes.
     pub fn interleave_next_commit(&self, thread: ThreadId, commit: Commit) {
-        self.lock().interlopers.push_back((thread, commit));
+        self.inner
+            .with(|state| state.interlopers.push_back((thread, commit)));
     }
 
     /// What [`ThreadStore::commit`] does, after the commits that were made to win its race.
@@ -203,104 +206,107 @@ impl MemoryStore {
         expected_version: i64,
         commit: Commit,
     ) -> Result<CommitOutcome, StoreError> {
-        let mut inner = self.lock();
-        if let Some(fault) = inner.commit_faults.pop_front() {
-            return Err(fault);
-        }
-        let entry = inner.threads.get(&thread).ok_or(StoreError::NotFound)?;
-        if let Some(lease) = &commit.lease
-            && !inner
-                .outbox
-                .iter()
-                .any(|r| r.thread_id == thread && holds(r, lease))
-        {
-            inner.fenced_commits += 1;
-            return Ok(CommitOutcome::Fenced);
-        }
-        if let Some(lease) = &commit.inbox
-            && !inner.inbox.iter().any(|r| inbox_holds(r, lease))
-        {
-            inner.fenced_commits += 1;
-            return Ok(CommitOutcome::Fenced);
-        }
-        if entry.record.version != expected_version {
-            return Err(StoreError::VersionConflict);
-        }
-        let duplicate = commit
-            .events
-            .iter()
-            .filter_map(|e| e.idempotency_key.as_deref())
-            .any(|key| entry.events.iter().any(|s| s.key.as_deref() == Some(key)));
-        if duplicate {
-            return Ok(CommitOutcome::Duplicate);
-        }
-        if let Some(SharingChange::Set { nonce, .. }) = &commit.sharing
-            && inner.threads.values().any(|e| {
-                e.record.id != thread && e.record.share.as_ref().is_some_and(|s| s.nonce == *nonce)
-            })
-        {
-            // The unique index of the Postgres store: a capability is one thread's.
-            return Err(StoreError::corrupt("share nonce already in use"));
-        }
-        if commit.only_finishes_inbox() && entry.record.state == commit.new_state {
-            // Nothing to write to the thread: the row is finished and the thread left alone.
-            let record = entry.record.clone();
-            if let Some(lease) = &commit.inbox
-                && let Some(row) = held_inbox(&mut inner, lease)
-            {
-                row.status = InboxStatus::Applied;
-                row.lease_owner = None;
-                row.lease_until = None;
+        self.inner.with(|inner| {
+            if let Some(fault) = inner.commit_faults.pop_front() {
+                return Err(fault);
             }
-            return Ok(CommitOutcome::Applied {
-                thread: record,
-                events: Vec::new(),
-            });
-        }
-        let (thread, events) =
-            write_commit(&mut inner, thread, commit).ok_or(StoreError::NotFound)?;
-        Ok(CommitOutcome::Applied { thread, events })
+            let entry = inner.threads.get(&thread).ok_or(StoreError::NotFound)?;
+            if let Some(lease) = &commit.lease
+                && !inner
+                    .outbox
+                    .iter()
+                    .any(|r| r.thread_id == thread && holds(r, lease))
+            {
+                inner.fenced_commits += 1;
+                return Ok(CommitOutcome::Fenced);
+            }
+            if let Some(lease) = &commit.inbox
+                && !inner.inbox.iter().any(|r| inbox_holds(r, lease))
+            {
+                inner.fenced_commits += 1;
+                return Ok(CommitOutcome::Fenced);
+            }
+            if entry.record.version != expected_version {
+                return Err(StoreError::VersionConflict);
+            }
+            let duplicate = commit
+                .events
+                .iter()
+                .filter_map(|e| e.idempotency_key.as_deref())
+                .any(|key| entry.events.iter().any(|s| s.key.as_deref() == Some(key)));
+            if duplicate {
+                return Ok(CommitOutcome::Duplicate);
+            }
+            if let Some(SharingChange::Set { nonce, .. }) = &commit.sharing
+                && inner.threads.values().any(|e| {
+                    e.record.id != thread
+                        && e.record.share.as_ref().is_some_and(|s| s.nonce == *nonce)
+                })
+            {
+                // The unique index of the Postgres store: a capability is one thread's.
+                return Err(StoreError::corrupt("share nonce already in use"));
+            }
+            if commit.only_finishes_inbox() && entry.record.state == commit.new_state {
+                // Nothing to write to the thread: the row is finished and the thread left alone.
+                let record = entry.record.clone();
+                if let Some(lease) = &commit.inbox
+                    && let Some(row) = held_inbox(inner, lease)
+                {
+                    row.status = InboxStatus::Applied;
+                    row.lease_owner = None;
+                    row.lease_until = None;
+                }
+                return Ok(CommitOutcome::Applied {
+                    thread: record,
+                    events: Vec::new(),
+                });
+            }
+            let (thread, events) =
+                write_commit(inner, thread, commit).ok_or(StoreError::NotFound)?;
+            Ok(CommitOutcome::Applied { thread, events })
+        })
     }
 
     /// The next `n` `create_thread`s fail with what `error` builds. Only the API creates
     /// threads, so this is safe next to a running dispatcher.
     pub fn fail_next_creates(&self, n: usize, error: impl Fn() -> StoreError) {
-        let mut inner = self.lock();
-        for _ in 0..n {
-            inner.create_faults.push_back(error());
-        }
+        self.inner.with(|inner| {
+            for _ in 0..n {
+                inner.create_faults.push_back(error());
+            }
+        })
     }
 
     /// Every outbox row of `thread`, whatever its status, oldest first: what a test looks at to see
     /// what was asked and how each request ended (the port reads only the open ones).
     pub fn outbox_of(&self, thread: ThreadId) -> Vec<OutboxItem> {
-        self.lock()
-            .outbox
-            .iter()
-            .filter(|r| r.thread_id == thread)
-            .cloned()
-            .collect()
+        self.inner.with(|state| {
+            state
+                .outbox
+                .iter()
+                .filter(|r| r.thread_id == thread)
+                .cloned()
+                .collect()
+        })
     }
 
     /// How a thread's purge row stands, as (claims so far, the worker that holds it): what a test
     /// looks at to see that a sweep claimed it and how often. `None` when there is no row (never
     /// deleted, or finished).
     pub fn purge_of(&self, thread: ThreadId) -> Option<(u32, Option<String>)> {
-        self.lock()
-            .purges
-            .iter()
-            .find(|p| p.thread == thread)
-            .map(|p| (p.attempts, p.lease_owner.clone()))
+        self.inner.with(|state| {
+            state
+                .purges
+                .iter()
+                .find(|p| p.thread == thread)
+                .map(|p| (p.attempts, p.lease_owner.clone()))
+        })
     }
 
     /// How many commits have been refused so far because the claim they carried was lost: what
     /// a test waits for to know that a worker whose claim was taken over has tried to write.
     pub fn fenced_commits(&self) -> usize {
-        self.lock().fenced_commits
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        self.inner.with(|state| state.fenced_commits)
     }
 }
 
@@ -1229,11 +1235,12 @@ impl ThreadStore for MemoryStore {
         new: NewThreadRecord,
         first: Commit,
     ) -> Result<(ThreadRecord, Vec<Event>), StoreError> {
-        let mut inner = self.lock();
-        if let Some(fault) = inner.create_faults.pop_front() {
-            return Err(fault);
-        }
-        insert_thread(&mut inner, new, None, first, false)
+        self.inner.with(|inner| {
+            if let Some(fault) = inner.create_faults.pop_front() {
+                return Err(fault);
+            }
+            insert_thread(inner, new, None, first, false)
+        })
     }
 
     async fn fork_thread(
@@ -1242,11 +1249,12 @@ impl ThreadStore for MemoryStore {
         origin: ForkOrigin,
         first: Commit,
     ) -> Result<(ThreadRecord, Vec<Event>), StoreError> {
-        let mut inner = self.lock();
-        if let Some(fault) = inner.create_faults.pop_front() {
-            return Err(fault);
-        }
-        insert_thread(&mut inner, new, Some(origin), first, false)
+        self.inner.with(|inner| {
+            if let Some(fault) = inner.create_faults.pop_front() {
+                return Err(fault);
+            }
+            insert_thread(inner, new, Some(origin), first, false)
+        })
     }
 
     async fn open_child_thread(
@@ -1254,11 +1262,12 @@ impl ThreadStore for MemoryStore {
         new: NewThreadRecord,
         first: Commit,
     ) -> Result<ChildThread, StoreError> {
-        let mut inner = self.lock();
-        if let Some(fault) = inner.create_faults.pop_front() {
-            return Err(fault);
-        }
-        open_child(&mut inner, new, first)
+        self.inner.with(|inner| {
+            if let Some(fault) = inner.create_faults.pop_front() {
+                return Err(fault);
+            }
+            open_child(inner, new, first)
+        })
     }
 
     async fn child_threads(
@@ -1266,34 +1275,36 @@ impl ThreadStore for MemoryStore {
         owner: &UserId,
         parent: ThreadId,
     ) -> Result<Vec<ThreadRecord>, StoreError> {
-        let inner = self.lock();
-        let mut children: Vec<&ThreadRecord> = inner
-            .threads
-            .values()
-            .map(|e| &e.record)
-            .filter(|r| {
-                &r.owner == owner && r.child_of.as_ref().is_some_and(|c| c.thread == parent)
-            })
-            .collect();
-        children.sort_by_key(|r| (r.created_at, r.id));
-        Ok(children.into_iter().take(1000).cloned().collect())
+        self.inner.with(|inner| {
+            let mut children: Vec<&ThreadRecord> = inner
+                .threads
+                .values()
+                .map(|e| &e.record)
+                .filter(|r| {
+                    &r.owner == owner && r.child_of.as_ref().is_some_and(|c| c.thread == parent)
+                })
+                .collect();
+            children.sort_by_key(|r| (r.created_at, r.id));
+            Ok(children.into_iter().take(1000).cloned().collect())
+        })
     }
 
     async fn thread_by_share_nonce(
         &self,
         nonce: &[u8; NONCE_LEN],
     ) -> Result<Option<ThreadRecord>, StoreError> {
-        let inner = self.lock();
-        Ok(inner
-            .threads
-            .values()
-            .find(|e| {
-                e.record
-                    .share
-                    .as_ref()
-                    .is_some_and(|s| s.nonce.as_bytes() == nonce)
-            })
-            .map(|e| e.record.clone()))
+        self.inner.with(|inner| {
+            Ok(inner
+                .threads
+                .values()
+                .find(|e| {
+                    e.record
+                        .share
+                        .as_ref()
+                        .is_some_and(|s| s.nonce.as_bytes() == nonce)
+                })
+                .map(|e| e.record.clone()))
+        })
     }
 
     async fn fork_family(
@@ -1301,64 +1312,65 @@ impl ThreadStore for MemoryStore {
         owner: &UserId,
         thread: ThreadId,
     ) -> Result<Vec<ForkNode>, StoreError> {
-        let inner = self.lock();
-        let mine = |id: &ThreadId| inner.threads.get(id).filter(|e| &e.record.owner == owner);
-        // A link to follow: an edit whose parent still exists.
-        let edit_parent = |e: &ThreadEntry| {
-            e.record
-                .forked_from
-                .filter(|f| f.kind == ForkKind::Edit)
-                .and_then(|f| f.thread_id.filter(|p| mine(p).is_some()))
-        };
-        let Some(mut root) = mine(&thread) else {
-            return Ok(Vec::new());
-        };
-        for _ in 0..inner.threads.len() {
-            match edit_parent(root).and_then(|p| mine(&p)) {
-                Some(parent) => root = parent,
-                None => break,
-            }
-        }
-        let mut family = vec![root.record.id];
-        let mut next = 0;
-        while next < family.len() {
-            let parent = family[next];
-            next += 1;
-            for e in inner.threads.values() {
-                if &e.record.owner == owner
-                    && edit_parent(e) == Some(parent)
-                    && !family.contains(&e.record.id)
-                {
-                    family.push(e.record.id);
+        self.inner.with(|inner| {
+            let mine = |id: &ThreadId| inner.threads.get(id).filter(|e| &e.record.owner == owner);
+            // A link to follow: an edit whose parent still exists.
+            let edit_parent = |e: &ThreadEntry| {
+                e.record
+                    .forked_from
+                    .filter(|f| f.kind == ForkKind::Edit)
+                    .and_then(|f| f.thread_id.filter(|p| mine(p).is_some()))
+            };
+            let Some(mut root) = mine(&thread) else {
+                return Ok(Vec::new());
+            };
+            for _ in 0..inner.threads.len() {
+                match edit_parent(root).and_then(|p| mine(&p)) {
+                    Some(parent) => root = parent,
+                    None => break,
                 }
             }
-        }
-        let mut nodes: Vec<ForkNode> = family
-            .iter()
-            .filter_map(mine)
-            .map(|e| ForkNode {
-                id: e.record.id,
-                link: edit_parent(e)
-                    .zip(e.record.forked_from)
-                    .map(|(parent, from)| {
-                        let message = e
-                            .events
-                            .iter()
-                            .map(|s| &s.event)
-                            .find(|ev| ev.seq > from.seq && ev.kind() == EventKind::UserMessage)
-                            .map_or(from.seq + 2, |ev| ev.seq);
-                        EditLink {
-                            parent,
-                            cut: from.seq,
-                            message,
-                        }
-                    }),
-                created: e.record.created_at,
-            })
-            .collect();
-        nodes.sort_by_key(|n| (n.created, n.id));
-        nodes.truncate(1000);
-        Ok(nodes)
+            let mut family = vec![root.record.id];
+            let mut next = 0;
+            while next < family.len() {
+                let parent = family[next];
+                next += 1;
+                for e in inner.threads.values() {
+                    if &e.record.owner == owner
+                        && edit_parent(e) == Some(parent)
+                        && !family.contains(&e.record.id)
+                    {
+                        family.push(e.record.id);
+                    }
+                }
+            }
+            let mut nodes: Vec<ForkNode> = family
+                .iter()
+                .filter_map(mine)
+                .map(|e| ForkNode {
+                    id: e.record.id,
+                    link: edit_parent(e)
+                        .zip(e.record.forked_from)
+                        .map(|(parent, from)| {
+                            let message = e
+                                .events
+                                .iter()
+                                .map(|s| &s.event)
+                                .find(|ev| ev.seq > from.seq && ev.kind() == EventKind::UserMessage)
+                                .map_or(from.seq + 2, |ev| ev.seq);
+                            EditLink {
+                                parent,
+                                cut: from.seq,
+                                message,
+                            }
+                        }),
+                    created: e.record.created_at,
+                })
+                .collect();
+            nodes.sort_by_key(|n| (n.created, n.id));
+            nodes.truncate(1000);
+            Ok(nodes)
+        })
     }
 
     async fn get_thread(
@@ -1366,12 +1378,13 @@ impl ThreadStore for MemoryStore {
         owner: Option<&UserId>,
         id: ThreadId,
     ) -> Result<Option<ThreadRecord>, StoreError> {
-        let inner = self.lock();
-        Ok(inner
-            .threads
-            .get(&id)
-            .filter(|e| owner.is_none_or(|o| &e.record.owner == o))
-            .map(|e| e.record.clone()))
+        self.inner.with(|inner| {
+            Ok(inner
+                .threads
+                .get(&id)
+                .filter(|e| owner.is_none_or(|o| &e.record.owner == o))
+                .map(|e| e.record.clone()))
+        })
     }
 
     async fn list_threads(
@@ -1379,19 +1392,20 @@ impl ThreadStore for MemoryStore {
         owner: &UserId,
         listing: ThreadListing,
     ) -> Result<Vec<ThreadRecord>, StoreError> {
-        let inner = self.lock();
-        if listing.order == ListOrder::Recent
-            && let Some(cursor) = listing.before
-            && inner
-                .threads
-                .get(&cursor)
-                .is_none_or(|e| &e.record.owner != owner)
-        {
-            return Ok(Vec::new());
-        }
-        Ok(match listing.order {
-            ListOrder::Recent => list_recent(&inner, owner, &listing),
-            ListOrder::Rail => list_rail(&inner, owner, &listing),
+        self.inner.with(|inner| {
+            if listing.order == ListOrder::Recent
+                && let Some(cursor) = listing.before
+                && inner
+                    .threads
+                    .get(&cursor)
+                    .is_none_or(|e| &e.record.owner != owner)
+            {
+                return Ok(Vec::new());
+            }
+            Ok(match listing.order {
+                ListOrder::Recent => list_recent(inner, owner, &listing),
+                ListOrder::Rail => list_rail(inner, owner, &listing),
+            })
         })
     }
 
@@ -1402,8 +1416,8 @@ impl ThreadStore for MemoryStore {
         change: Arrangement,
         now: Timestamp,
     ) -> Result<ThreadRecord, StoreError> {
-        let mut inner = self.lock();
-        arrange(&mut inner, owner, id, change, now)
+        self.inner
+            .with(|inner| arrange(inner, owner, id, change, now))
     }
 
     async fn delete_threads(
@@ -1412,8 +1426,7 @@ impl ThreadStore for MemoryStore {
         threads: &[(ThreadId, i64)],
         now: Timestamp,
     ) -> Result<(), StoreError> {
-        let mut inner = self.lock();
-        delete(&mut inner, owner, threads, now)
+        self.inner.with(|inner| delete(inner, owner, threads, now))
     }
 
     async fn claim_purges(
@@ -1423,30 +1436,32 @@ impl ThreadStore for MemoryStore {
         lease: Duration,
         now: Timestamp,
     ) -> Result<Vec<ThreadId>, StoreError> {
-        let mut inner = self.lock();
-        let mut due: Vec<&mut Purge> = inner
-            .purges
-            .iter_mut()
-            .filter(|p| p.lease_until.is_none_or(|until| until <= now))
-            .collect();
-        due.sort_by_key(|p| (p.deleted_at, p.thread));
-        let mut claimed = Vec::new();
-        for purge in due.into_iter().take(limit as usize) {
-            purge.lease_owner = Some(owner.to_owned());
-            purge.lease_until = Some(add(now, lease));
-            purge.attempts += 1;
-            claimed.push(purge.thread);
-        }
-        Ok(claimed)
+        self.inner.with(|inner| {
+            let mut due: Vec<&mut Purge> = inner
+                .purges
+                .iter_mut()
+                .filter(|p| p.lease_until.is_none_or(|until| until <= now))
+                .collect();
+            due.sort_by_key(|p| (p.deleted_at, p.thread));
+            let mut claimed = Vec::new();
+            for purge in due.into_iter().take(limit as usize) {
+                purge.lease_owner = Some(owner.to_owned());
+                purge.lease_until = Some(add(now, lease));
+                purge.attempts += 1;
+                claimed.push(purge.thread);
+            }
+            Ok(claimed)
+        })
     }
 
     async fn finish_purge(&self, thread: ThreadId) -> Result<(), StoreError> {
-        self.lock().purges.retain(|p| p.thread != thread);
+        self.inner
+            .with(|state| state.purges.retain(|p| p.thread != thread));
         Ok(())
     }
 
     async fn purges_pending(&self) -> Result<u64, StoreError> {
-        Ok(self.lock().purges.len() as u64)
+        Ok(self.inner.with(|state| state.purges.len()) as u64)
     }
 
     async fn idle_threads(
@@ -1455,29 +1470,59 @@ impl ThreadStore for MemoryStore {
         after: Option<(Timestamp, ThreadId)>,
         limit: u32,
     ) -> Result<Vec<IdleThread>, StoreError> {
-        let inner = self.lock();
-        let mut idle: Vec<IdleThread> = inner
-            .threads
-            .values()
-            .map(|t| &t.record)
-            .filter(|r| {
-                r.child_of.is_none()
-                    && !matches!(
-                        r.state,
-                        ThreadState::Queued | ThreadState::Working | ThreadState::Verifying
-                    )
-                    && r.updated_at < before
-                    && after.is_none_or(|(at, id)| (r.updated_at, r.id) > (at, id))
-            })
-            .map(|r| IdleThread {
-                id: r.id,
-                owner: r.owner.clone(),
-                updated_at: r.updated_at,
-            })
-            .collect();
-        idle.sort_by_key(|t| (t.updated_at, t.id));
-        idle.truncate(limit as usize);
-        Ok(idle)
+        self.inner.with(|inner| {
+            let mut idle: Vec<IdleThread> = inner
+                .threads
+                .values()
+                .map(|t| &t.record)
+                .filter(|r| {
+                    r.child_of.is_none()
+                        && !matches!(
+                            r.state,
+                            ThreadState::Queued | ThreadState::Working | ThreadState::Verifying
+                        )
+                        && r.updated_at < before
+                        && after.is_none_or(|(at, id)| (r.updated_at, r.id) > (at, id))
+                })
+                .map(|r| IdleThread {
+                    id: r.id,
+                    owner: r.owner.clone(),
+                    updated_at: r.updated_at,
+                })
+                .collect();
+            idle.sort_by_key(|t| (t.updated_at, t.id));
+            idle.truncate(limit as usize);
+            Ok(idle)
+        })
+    }
+
+    async fn admit_create_thread(
+        &self,
+        limit: u32,
+        new: NewThreadRecord,
+        first: Commit,
+    ) -> Result<Admission, StoreError> {
+        // One step per person: the same admission lock `admit_commit` takes, then the create, so a
+        // second first message of the same person counts this job.
+        let _admission = self.admission.lock().await;
+        let owner = new.owner.clone();
+        let running = self.inner.with(|inner| {
+            let open = inner.outbox.iter().filter(|row| {
+                row.kind == OutboxKind::Delegate
+                    && matches!(row.status, OutboxStatus::Pending | OutboxStatus::Inflight)
+                    && inner
+                        .threads
+                        .get(&row.thread_id)
+                        .is_some_and(|e| e.record.owner == owner)
+            });
+            u32::try_from(open.count()).unwrap_or(u32::MAX)
+        });
+        if running >= limit {
+            return Ok(Admission::NoRoom { running });
+        }
+        self.create_thread(new, first)
+            .await
+            .map(|(thread, events)| Admission::Admitted(CommitOutcome::Applied { thread, events }))
     }
 
     async fn commit(
@@ -1486,14 +1531,15 @@ impl ThreadStore for MemoryStore {
         expected_version: i64,
         commit: Commit,
     ) -> Result<CommitOutcome, StoreError> {
-        let interloper = self.lock().interlopers.pop_front();
+        let interloper = self.inner.with(|state| state.interlopers.pop_front());
         if let Some((other, first)) = interloper {
-            let version = self
-                .lock()
-                .threads
-                .get(&other)
-                .map(|e| e.record.version)
-                .ok_or(StoreError::NotFound)?;
+            let version = self.inner.with(|state| {
+                state
+                    .threads
+                    .get(&other)
+                    .map(|e| e.record.version)
+                    .ok_or(StoreError::NotFound)
+            })?;
             self.commit_now(other, version, first)?;
         }
         self.commit_now(thread, expected_version, commit)
@@ -1509,16 +1555,17 @@ impl ThreadStore for MemoryStore {
     ) -> Result<Admission, StoreError> {
         let _admission = self.admission.lock().await;
         let running = {
-            let inner = self.lock();
-            let open = inner.outbox.iter().filter(|row| {
-                row.kind == OutboxKind::Delegate
-                    && matches!(row.status, OutboxStatus::Pending | OutboxStatus::Inflight)
-                    && inner
-                        .threads
-                        .get(&row.thread_id)
-                        .is_some_and(|e| &e.record.owner == owner)
-            });
-            u32::try_from(open.count()).unwrap_or(u32::MAX)
+            self.inner.with(|inner| {
+                let open = inner.outbox.iter().filter(|row| {
+                    row.kind == OutboxKind::Delegate
+                        && matches!(row.status, OutboxStatus::Pending | OutboxStatus::Inflight)
+                        && inner
+                            .threads
+                            .get(&row.thread_id)
+                            .is_some_and(|e| &e.record.owner == owner)
+                });
+                u32::try_from(open.count()).unwrap_or(u32::MAX)
+            })
         };
         if running >= limit {
             return Ok(Admission::NoRoom { running });
@@ -1533,9 +1580,9 @@ impl ThreadStore for MemoryStore {
         thread: ThreadId,
         digest: &str,
     ) -> Result<Option<Event>, StoreError> {
-        let inner = self.lock();
-        Ok(inner.threads.get(&thread).and_then(|e| {
-            e.events
+        self.inner.with(|inner| {
+            Ok(inner.threads.get(&thread).and_then(|e| {
+                e.events
                 .iter()
                 .rev()
                 .map(|s| &s.event)
@@ -1543,7 +1590,8 @@ impl ThreadStore for MemoryStore {
                     matches!(&event.body, EventBody::UiCatalog(data) if data.digest == digest)
                 })
                 .cloned()
-        }))
+            }))
+        })
     }
 
     async fn latest_events(
@@ -1552,20 +1600,21 @@ impl ThreadStore for MemoryStore {
         kind: EventKind,
         limit: u32,
     ) -> Result<Vec<Event>, StoreError> {
-        let inner = self.lock();
-        Ok(inner
-            .threads
-            .get(&thread)
-            .map(|e| {
-                e.events
-                    .iter()
-                    .rev()
-                    .filter(|s| s.event.kind() == kind)
-                    .take(limit as usize)
-                    .map(|s| s.event.clone())
-                    .collect()
-            })
-            .unwrap_or_default())
+        self.inner.with(|inner| {
+            Ok(inner
+                .threads
+                .get(&thread)
+                .map(|e| {
+                    e.events
+                        .iter()
+                        .rev()
+                        .filter(|s| s.event.kind() == kind)
+                        .take(limit as usize)
+                        .map(|s| s.event.clone())
+                        .collect()
+                })
+                .unwrap_or_default())
+        })
     }
 
     async fn messages_since(
@@ -1573,17 +1622,18 @@ impl ThreadStore for MemoryStore {
         owner: &UserId,
         since: Timestamp,
     ) -> Result<Vec<Timestamp>, StoreError> {
-        let inner = self.lock();
-        let mut at: Vec<Timestamp> = inner
-            .threads
-            .values()
-            .filter(|e| &e.record.owner == owner)
-            .flat_map(|e| e.events.iter())
-            .filter(|s| s.event.kind() == EventKind::UserMessage && s.event.at >= since)
-            .map(|s| s.event.at)
-            .collect();
-        at.sort_unstable();
-        Ok(at)
+        self.inner.with(|inner| {
+            let mut at: Vec<Timestamp> = inner
+                .threads
+                .values()
+                .filter(|e| &e.record.owner == owner)
+                .flat_map(|e| e.events.iter())
+                .filter(|s| s.event.kind() == EventKind::UserMessage && s.event.at >= since)
+                .map(|s| s.event.at)
+                .collect();
+            at.sort_unstable();
+            Ok(at)
+        })
     }
 
     async fn list_events(
@@ -1592,36 +1642,39 @@ impl ThreadStore for MemoryStore {
         after: i64,
         limit: u32,
     ) -> Result<Vec<Event>, StoreError> {
-        let inner = self.lock();
-        Ok(inner
-            .threads
-            .get(&thread)
-            .map(|e| {
-                e.events
-                    .iter()
-                    .filter(|s| s.event.seq > after)
-                    .take(limit as usize)
-                    .map(|s| s.event.clone())
-                    .collect()
-            })
-            .unwrap_or_default())
+        self.inner.with(|inner| {
+            Ok(inner
+                .threads
+                .get(&thread)
+                .map(|e| {
+                    e.events
+                        .iter()
+                        .filter(|s| s.event.seq > after)
+                        .take(limit as usize)
+                        .map(|s| s.event.clone())
+                        .collect()
+                })
+                .unwrap_or_default())
+        })
     }
 
     async fn key_recorded(&self, thread: ThreadId, key: &str) -> Result<bool, StoreError> {
-        Ok(self
-            .lock()
-            .threads
-            .get(&thread)
-            .is_some_and(|e| e.events.iter().any(|s| s.key.as_deref() == Some(key))))
+        Ok(self.inner.with(|state| {
+            state
+                .threads
+                .get(&thread)
+                .is_some_and(|e| e.events.iter().any(|s| s.key.as_deref() == Some(key)))
+        }))
     }
 
     async fn thread_pick(&self, thread: ThreadId) -> Result<orch_core::ModelPick, StoreError> {
-        Ok(self
-            .lock()
-            .threads
-            .get(&thread)
-            .map(|e| e.pick.clone())
-            .unwrap_or_default())
+        Ok(self.inner.with(|state| {
+            state
+                .threads
+                .get(&thread)
+                .map(|e| e.pick.clone())
+                .unwrap_or_default()
+        }))
     }
 
     async fn set_thread_pick(
@@ -1630,18 +1683,21 @@ impl ThreadStore for MemoryStore {
         thread: ThreadId,
         pick: orch_core::ModelPick,
     ) -> Result<(), StoreError> {
-        let mut inner = self.lock();
-        let entry = inner
-            .threads
-            .get_mut(&thread)
-            .filter(|e| &e.record.owner == owner)
-            .ok_or(StoreError::NotFound)?;
-        entry.pick = pick;
-        Ok(())
+        self.inner.with(|inner| {
+            let entry = inner
+                .threads
+                .get_mut(&thread)
+                .filter(|e| &e.record.owner == owner)
+                .ok_or(StoreError::NotFound)?;
+            entry.pick = pick;
+            Ok(())
+        })
     }
 
     async fn get_binding(&self, thread: ThreadId) -> Result<Option<AgentBinding>, StoreError> {
-        Ok(self.lock().threads.get(&thread).map(|e| e.binding.clone()))
+        Ok(self
+            .inner
+            .with(|state| state.threads.get(&thread).map(|e| e.binding.clone())))
     }
 
     async fn claim_outbox(
@@ -1652,27 +1708,29 @@ impl ThreadStore for MemoryStore {
         limit: u32,
         order: ClaimOrder,
     ) -> Result<Vec<OutboxItem>, StoreError> {
-        let mut inner = self.lock();
-        let mut chosen = choose(&inner, now, limit as usize, order);
-        // claimed, and handed back, oldest first
-        chosen.sort_unstable();
-        let mut claimed = Vec::with_capacity(chosen.len());
-        for i in chosen {
-            let row = &mut inner.outbox[i];
-            row.status = OutboxStatus::Inflight;
-            row.lease_owner = Some(owner.to_owned());
-            row.lease_until = Some(add(now, lease));
-            row.attempts += 1;
-            claimed.push(row.clone());
-        }
-        Ok(claimed)
+        self.inner.with(|inner| {
+            let mut chosen = choose(inner, now, limit as usize, order);
+            // claimed, and handed back, oldest first
+            chosen.sort_unstable();
+            let mut claimed = Vec::with_capacity(chosen.len());
+            for i in chosen {
+                let row = &mut inner.outbox[i];
+                row.status = OutboxStatus::Inflight;
+                row.lease_owner = Some(owner.to_owned());
+                row.lease_until = Some(add(now, lease));
+                row.attempts += 1;
+                claimed.push(row.clone());
+            }
+            Ok(claimed)
+        })
     }
 
     async fn renew_lease(&self, lease: &Lease, until: Timestamp) -> Result<bool, StoreError> {
-        let mut inner = self.lock();
-        Ok(leased(&mut inner, lease)
-            .map(|r| r.lease_until = Some(until))
-            .is_some())
+        self.inner.with(|inner| {
+            Ok(leased(inner, lease)
+                .map(|r| r.lease_until = Some(until))
+                .is_some())
+        })
     }
 
     async fn mark_sent(
@@ -1681,16 +1739,17 @@ impl ThreadStore for MemoryStore {
         binding: BindingUpdate,
         now: Timestamp,
     ) -> Result<bool, StoreError> {
-        let mut inner = self.lock();
-        let Some(row) = leased(&mut inner, lease) else {
-            return Ok(false);
-        };
-        row.sent_at = Some(now);
-        let thread = row.thread_id;
-        if let Some(entry) = inner.threads.get_mut(&thread) {
-            apply_binding(&mut entry.binding, &binding);
-        }
-        Ok(true)
+        self.inner.with(|inner| {
+            let Some(row) = leased(inner, lease) else {
+                return Ok(false);
+            };
+            row.sent_at = Some(now);
+            let thread = row.thread_id;
+            if let Some(entry) = inner.threads.get_mut(&thread) {
+                apply_binding(&mut entry.binding, &binding);
+            }
+            Ok(true)
+        })
     }
 
     async fn mark_verify_sent(
@@ -1699,13 +1758,14 @@ impl ThreadStore for MemoryStore {
         task_id: String,
         now: Timestamp,
     ) -> Result<bool, StoreError> {
-        let mut inner = self.lock();
-        Ok(leased(&mut inner, lease)
-            .map(|row| {
-                row.sent_at = Some(now);
-                row.task_id = Some(task_id);
-            })
-            .is_some())
+        self.inner.with(|inner| {
+            Ok(leased(inner, lease)
+                .map(|row| {
+                    row.sent_at = Some(now);
+                    row.task_id = Some(task_id);
+                })
+                .is_some())
+        })
     }
 
     async fn retry_outbox(
@@ -1714,16 +1774,17 @@ impl ThreadStore for MemoryStore {
         next_attempt_at: Timestamp,
         error: String,
     ) -> Result<bool, StoreError> {
-        let mut inner = self.lock();
-        Ok(leased(&mut inner, lease)
-            .map(|r| {
-                r.status = OutboxStatus::Pending;
-                r.next_attempt_at = next_attempt_at;
-                r.lease_owner = None;
-                r.lease_until = None;
-                r.last_error = Some(error);
-            })
-            .is_some())
+        self.inner.with(|inner| {
+            Ok(leased(inner, lease)
+                .map(|r| {
+                    r.status = OutboxStatus::Pending;
+                    r.next_attempt_at = next_attempt_at;
+                    r.lease_owner = None;
+                    r.lease_until = None;
+                    r.last_error = Some(error);
+                })
+                .is_some())
+        })
     }
 
     async fn wait_outbox(
@@ -1732,18 +1793,19 @@ impl ThreadStore for MemoryStore {
         next_attempt_at: Timestamp,
         note: String,
     ) -> Result<bool, StoreError> {
-        let mut inner = self.lock();
-        Ok(leased(&mut inner, lease)
-            .map(|r| {
-                r.status = OutboxStatus::Pending;
-                r.next_attempt_at = next_attempt_at;
-                r.lease_owner = None;
-                r.lease_until = None;
-                r.last_error = Some(note);
-                // A wait is not a failed try: this claim does not count against the caps.
-                r.refunded += 1;
-            })
-            .is_some())
+        self.inner.with(|inner| {
+            Ok(leased(inner, lease)
+                .map(|r| {
+                    r.status = OutboxStatus::Pending;
+                    r.next_attempt_at = next_attempt_at;
+                    r.lease_owner = None;
+                    r.lease_until = None;
+                    r.last_error = Some(note);
+                    // A wait is not a failed try: this claim does not count against the caps.
+                    r.refunded += 1;
+                })
+                .is_some())
+        })
     }
 
     async fn complete_outbox(
@@ -1752,27 +1814,29 @@ impl ThreadStore for MemoryStore {
         outcome: OutboxFinal,
         _now: Timestamp,
     ) -> Result<bool, StoreError> {
-        let mut inner = self.lock();
-        Ok(leased(&mut inner, lease)
-            .map(|r| finish_row(r, outcome))
-            .is_some())
+        self.inner.with(|inner| {
+            Ok(leased(inner, lease)
+                .map(|r| finish_row(r, outcome))
+                .is_some())
+        })
     }
 
     async fn requeue_as_delegate(&self, lease: &Lease, now: Timestamp) -> Result<bool, StoreError> {
-        let mut inner = self.lock();
-        let Some(row) = leased(&mut inner, lease) else {
-            return Ok(false);
-        };
-        let Some(payload) = row.payload.steer_as_delegate() else {
-            return Ok(false);
-        };
-        row.kind = OutboxKind::Delegate;
-        row.payload = payload;
-        row.status = OutboxStatus::Pending;
-        row.next_attempt_at = now;
-        row.lease_owner = None;
-        row.lease_until = None;
-        Ok(true)
+        self.inner.with(|inner| {
+            let Some(row) = leased(inner, lease) else {
+                return Ok(false);
+            };
+            let Some(payload) = row.payload.steer_as_delegate() else {
+                return Ok(false);
+            };
+            row.kind = OutboxKind::Delegate;
+            row.payload = payload;
+            row.status = OutboxStatus::Pending;
+            row.next_attempt_at = now;
+            row.lease_owner = None;
+            row.lease_until = None;
+            Ok(true)
+        })
     }
 
     async fn skip_unsent_delegates(
@@ -1780,73 +1844,80 @@ impl ThreadStore for MemoryStore {
         thread: ThreadId,
         now: Timestamp,
     ) -> Result<u32, StoreError> {
-        let mut inner = self.lock();
-        Ok(skip_unsent(&mut inner, thread, now))
+        self.inner.with(|inner| Ok(skip_unsent(inner, thread, now)))
     }
 
     async fn release_leases(&self, owner: &str, now: Timestamp) -> Result<u32, StoreError> {
-        let mut inner = self.lock();
-        let mut n = 0;
-        for row in inner.outbox.iter_mut().filter(|r| {
-            r.status == OutboxStatus::Inflight && r.lease_owner.as_deref() == Some(owner)
-        }) {
-            row.lease_until = Some(now);
-            n += 1;
-        }
-        Ok(n)
+        self.inner.with(|inner| {
+            let mut n = 0;
+            for row in inner.outbox.iter_mut().filter(|r| {
+                r.status == OutboxStatus::Inflight && r.lease_owner.as_deref() == Some(owner)
+            }) {
+                row.lease_until = Some(now);
+                n += 1;
+            }
+            Ok(n)
+        })
     }
 
     async fn outbox_stats(&self, now: Timestamp) -> Result<OutboxStats, StoreError> {
-        let inner = self.lock();
-        let mut stats = OutboxStats::default();
-        for row in &inner.outbox {
-            // The instant a due row became due; `None` when it is not due.
-            let due_since = match row.status {
-                OutboxStatus::Pending if row.next_attempt_at <= now => Some(row.next_attempt_at),
-                OutboxStatus::Inflight => row.lease_until.filter(|until| *until <= now),
-                OutboxStatus::Pending
-                | OutboxStatus::Delivered
-                | OutboxStatus::Dead
-                | OutboxStatus::Skipped => None,
-            };
-            if let Some(since) = due_since {
-                stats.due += 1;
-                stats.oldest_due_at = Some(stats.oldest_due_at.map_or(since, |o| o.min(since)));
-            } else if row.status == OutboxStatus::Pending {
-                stats.waiting += 1;
-            } else if row.status == OutboxStatus::Inflight {
-                stats.leased += 1;
+        self.inner.with(|inner| {
+            let mut stats = OutboxStats::default();
+            for row in &inner.outbox {
+                // The instant a due row became due; `None` when it is not due.
+                let due_since = match row.status {
+                    OutboxStatus::Pending if row.next_attempt_at <= now => {
+                        Some(row.next_attempt_at)
+                    }
+                    OutboxStatus::Inflight => row.lease_until.filter(|until| *until <= now),
+                    OutboxStatus::Pending
+                    | OutboxStatus::Delivered
+                    | OutboxStatus::Dead
+                    | OutboxStatus::Skipped => None,
+                };
+                if let Some(since) = due_since {
+                    stats.due += 1;
+                    stats.oldest_due_at = Some(stats.oldest_due_at.map_or(since, |o| o.min(since)));
+                } else if row.status == OutboxStatus::Pending {
+                    stats.waiting += 1;
+                } else if row.status == OutboxStatus::Inflight {
+                    stats.leased += 1;
+                }
             }
-        }
-        Ok(stats)
+            Ok(stats)
+        })
     }
 
     async fn get_outbox(&self, id: OutboxId) -> Result<Option<OutboxItem>, StoreError> {
-        Ok(self.lock().outbox.iter().find(|r| r.id == id).cloned())
+        Ok(self
+            .inner
+            .with(|state| state.outbox.iter().find(|r| r.id == id).cloned()))
     }
 
     async fn list_open_outbox(&self, thread: ThreadId) -> Result<Vec<OutboxItem>, StoreError> {
-        Ok(self
-            .lock()
-            .outbox
-            .iter()
-            .filter(|r| r.thread_id == thread && r.status.is_open())
-            .cloned()
-            .collect())
+        Ok(self.inner.with(|state| {
+            state
+                .outbox
+                .iter()
+                .filter(|r| r.thread_id == thread && r.status.is_open())
+                .cloned()
+                .collect()
+        }))
     }
 
     async fn receive(&self, row: NewInbox, now: Timestamp) -> Result<Received, StoreError> {
-        let mut inner = self.lock();
-        if inner
-            .inbox
-            .iter()
-            .any(|r| r.source == row.source && r.idempotency_key == row.idempotency_key)
-        {
-            return Ok(Received::Duplicate);
-        }
-        let id = row.id;
-        inner.inbox.push(new_row(row, now, now));
-        Ok(Received::Stored { id })
+        self.inner.with(|inner| {
+            if inner
+                .inbox
+                .iter()
+                .any(|r| r.source == row.source && r.idempotency_key == row.idempotency_key)
+            {
+                return Ok(Received::Duplicate);
+            }
+            let id = row.id;
+            inner.inbox.push(new_row(row, now, now));
+            Ok(Received::Stored { id })
+        })
     }
 
     async fn claim_inbox(
@@ -1856,56 +1927,58 @@ impl ThreadStore for MemoryStore {
         lease: Duration,
         limit: u32,
     ) -> Result<Vec<InboxItem>, StoreError> {
-        let mut inner = self.lock();
-        let mut due: Vec<usize> = (0..inner.inbox.len())
-            .filter(|&i| {
-                let row = &inner.inbox[i];
-                match row.status {
-                    InboxStatus::Pending => row.available_at <= now,
-                    InboxStatus::Inflight => row.lease_until.is_some_and(|until| until <= now),
-                    InboxStatus::Parked
-                    | InboxStatus::Applied
-                    | InboxStatus::Expired
-                    | InboxStatus::Dead => false,
-                }
-            })
-            .collect();
-        due.sort_by_key(|&i| (inner.inbox[i].available_at, inner.inbox[i].id));
-        let mut claimed = Vec::new();
-        for i in due.into_iter().take(limit as usize) {
-            let row = &mut inner.inbox[i];
-            row.status = InboxStatus::Inflight;
-            row.lease_owner = Some(owner.to_owned());
-            row.lease_until = Some(add(now, lease));
-            row.attempts += 1;
-            claimed.push(row.clone());
-        }
-        Ok(claimed)
+        self.inner.with(|inner| {
+            let mut due: Vec<usize> = (0..inner.inbox.len())
+                .filter(|&i| {
+                    let row = &inner.inbox[i];
+                    match row.status {
+                        InboxStatus::Pending => row.available_at <= now,
+                        InboxStatus::Inflight => row.lease_until.is_some_and(|until| until <= now),
+                        InboxStatus::Parked
+                        | InboxStatus::Applied
+                        | InboxStatus::Expired
+                        | InboxStatus::Dead => false,
+                    }
+                })
+                .collect();
+            due.sort_by_key(|&i| (inner.inbox[i].available_at, inner.inbox[i].id));
+            let mut claimed = Vec::new();
+            for i in due.into_iter().take(limit as usize) {
+                let row = &mut inner.inbox[i];
+                row.status = InboxStatus::Inflight;
+                row.lease_owner = Some(owner.to_owned());
+                row.lease_until = Some(add(now, lease));
+                row.attempts += 1;
+                claimed.push(row.clone());
+            }
+            Ok(claimed)
+        })
     }
 
     async fn park_inbox(&self, lease: &InboxLease, now: Timestamp) -> Result<Parking, StoreError> {
-        let mut inner = self.lock();
-        let Some(index) = inner.inbox.iter().position(|r| inbox_holds(r, lease)) else {
-            return Ok(Parking::Lost);
-        };
-        let watched = inner.inbox[index]
-            .correlation
-            .as_ref()
-            .is_some_and(|key| inner.watches.contains_key(key));
-        let row = &mut inner.inbox[index];
-        row.lease_owner = None;
-        row.lease_until = None;
-        // Either way the claim ends without a failure: it does not count against the limit.
-        row.refunded = row.attempts;
-        if watched {
-            row.status = InboxStatus::Pending;
-            row.available_at = now;
-            Ok(Parking::Rearmed)
-        } else {
-            row.status = InboxStatus::Parked;
-            row.parked_at = Some(now);
-            Ok(Parking::Parked)
-        }
+        self.inner.with(|inner| {
+            let Some(index) = inner.inbox.iter().position(|r| inbox_holds(r, lease)) else {
+                return Ok(Parking::Lost);
+            };
+            let watched = inner.inbox[index]
+                .correlation
+                .as_ref()
+                .is_some_and(|key| inner.watches.contains_key(key));
+            let row = &mut inner.inbox[index];
+            row.lease_owner = None;
+            row.lease_until = None;
+            // Either way the claim ends without a failure: it does not count against the limit.
+            row.refunded = row.attempts;
+            if watched {
+                row.status = InboxStatus::Pending;
+                row.available_at = now;
+                Ok(Parking::Rearmed)
+            } else {
+                row.status = InboxStatus::Parked;
+                row.parked_at = Some(now);
+                Ok(Parking::Parked)
+            }
+        })
     }
 
     async fn retry_inbox(
@@ -1914,16 +1987,17 @@ impl ThreadStore for MemoryStore {
         available_at: Timestamp,
         error: String,
     ) -> Result<bool, StoreError> {
-        let mut inner = self.lock();
-        Ok(held_inbox(&mut inner, lease)
-            .map(|r| {
-                r.status = InboxStatus::Pending;
-                r.available_at = available_at;
-                r.lease_owner = None;
-                r.lease_until = None;
-                r.last_error = Some(error);
-            })
-            .is_some())
+        self.inner.with(|inner| {
+            Ok(held_inbox(inner, lease)
+                .map(|r| {
+                    r.status = InboxStatus::Pending;
+                    r.available_at = available_at;
+                    r.lease_owner = None;
+                    r.lease_until = None;
+                    r.last_error = Some(error);
+                })
+                .is_some())
+        })
     }
 
     async fn complete_inbox(
@@ -1932,20 +2006,21 @@ impl ThreadStore for MemoryStore {
         outcome: InboxFinal,
         _now: Timestamp,
     ) -> Result<bool, StoreError> {
-        let mut inner = self.lock();
-        Ok(held_inbox(&mut inner, lease)
-            .map(|r| {
-                match outcome {
-                    InboxFinal::Applied => r.status = InboxStatus::Applied,
-                    InboxFinal::Dead { error } => {
-                        r.status = InboxStatus::Dead;
-                        r.last_error = Some(error);
+        self.inner.with(|inner| {
+            Ok(held_inbox(inner, lease)
+                .map(|r| {
+                    match outcome {
+                        InboxFinal::Applied => r.status = InboxStatus::Applied,
+                        InboxFinal::Dead { error } => {
+                            r.status = InboxStatus::Dead;
+                            r.last_error = Some(error);
+                        }
                     }
-                }
-                r.lease_owner = None;
-                r.lease_until = None;
-            })
-            .is_some())
+                    r.lease_owner = None;
+                    r.lease_until = None;
+                })
+                .is_some())
+        })
     }
 
     async fn expire_parked_inbox(
@@ -1953,38 +2028,42 @@ impl ThreadStore for MemoryStore {
         parked_at_or_before: Timestamp,
         _now: Timestamp,
     ) -> Result<u32, StoreError> {
-        let mut inner = self.lock();
-        let mut n = 0;
-        for row in inner.inbox.iter_mut().filter(|r| {
-            r.status == InboxStatus::Parked
-                && r.parked_at.is_some_and(|at| at <= parked_at_or_before)
-        }) {
-            row.status = InboxStatus::Expired;
-            n += 1;
-        }
-        Ok(n)
+        self.inner.with(|inner| {
+            let mut n = 0;
+            for row in inner.inbox.iter_mut().filter(|r| {
+                r.status == InboxStatus::Parked
+                    && r.parked_at.is_some_and(|at| at <= parked_at_or_before)
+            }) {
+                row.status = InboxStatus::Expired;
+                n += 1;
+            }
+            Ok(n)
+        })
     }
 
     async fn release_inbox_leases(&self, owner: &str, now: Timestamp) -> Result<u32, StoreError> {
-        let mut inner = self.lock();
-        let mut n = 0;
-        for row in inner.inbox.iter_mut().filter(|r| {
-            r.status == InboxStatus::Inflight && r.lease_owner.as_deref() == Some(owner)
-        }) {
-            row.lease_until = Some(now);
-            // Handed back, not failed: this claim does not count against the attempt limit.
-            row.refunded += 1;
-            n += 1;
-        }
-        Ok(n)
+        self.inner.with(|inner| {
+            let mut n = 0;
+            for row in inner.inbox.iter_mut().filter(|r| {
+                r.status == InboxStatus::Inflight && r.lease_owner.as_deref() == Some(owner)
+            }) {
+                row.lease_until = Some(now);
+                // Handed back, not failed: this claim does not count against the attempt limit.
+                row.refunded += 1;
+                n += 1;
+            }
+            Ok(n)
+        })
     }
 
     async fn get_watch(&self, key: &str) -> Result<Option<ThreadId>, StoreError> {
-        Ok(self.lock().watches.get(key).copied())
+        Ok(self.inner.with(|state| state.watches.get(key).copied()))
     }
 
     async fn get_inbox(&self, id: InboxId) -> Result<Option<InboxItem>, StoreError> {
-        Ok(self.lock().inbox.iter().find(|r| r.id == id).cloned())
+        Ok(self
+            .inner
+            .with(|state| state.inbox.iter().find(|r| r.id == id).cloned()))
     }
 
     async fn find_inbox(
@@ -1992,12 +2071,13 @@ impl ThreadStore for MemoryStore {
         source: &str,
         idempotency_key: &str,
     ) -> Result<Option<InboxItem>, StoreError> {
-        Ok(self
-            .lock()
-            .inbox
-            .iter()
-            .find(|r| r.source == source && r.idempotency_key == idempotency_key)
-            .cloned())
+        Ok(self.inner.with(|state| {
+            state
+                .inbox
+                .iter()
+                .find(|r| r.source == source && r.idempotency_key == idempotency_key)
+                .cloned()
+        }))
     }
 }
 
@@ -2011,11 +2091,12 @@ impl MemoryStore {
     /// only with the `testkit` feature of this crate, which is a dev-dependency feature (the
     /// orchestrator binary's normal dependencies never enable it, `--all-features` included).
     pub fn forget_usage_ledger(&self) {
-        let mut inner = self.lock();
-        inner.ledger = Ledger::default();
-        for entry in inner.threads.values_mut() {
-            entry.usage_through = 0;
-        }
+        self.inner.with(|inner| {
+            inner.ledger = Ledger::default();
+            for entry in inner.threads.values_mut() {
+                entry.usage_through = 0;
+            }
+        })
     }
 
     /// Makes the store behave as if the search index had never been written for what is in its log:
@@ -2025,11 +2106,12 @@ impl MemoryStore {
     ///
     /// **Test only**, like [`forget_usage_ledger`](Self::forget_usage_ledger).
     pub fn forget_search_index(&self) {
-        let mut inner = self.lock();
-        for entry in inner.threads.values_mut() {
-            entry.search_through = 0;
-            entry.search_ahead.clear();
-        }
+        self.inner.with(|inner| {
+            for entry in inner.threads.values_mut() {
+                entry.search_through = 0;
+                entry.search_ahead.clear();
+            }
+        })
     }
 
     /// Makes the store behave as if every thread had been indexed under an **older fold version**, as a
@@ -2038,10 +2120,11 @@ impl MemoryStore {
     ///
     /// **Test only**, like [`forget_search_index`](Self::forget_search_index).
     pub fn age_search_index(&self) {
-        let mut inner = self.lock();
-        for entry in inner.threads.values_mut() {
-            entry.search_fold = search::FOLD_VERSION - 1;
-        }
+        self.inner.with(|inner| {
+            for entry in inner.threads.values_mut() {
+                entry.search_fold = search::FOLD_VERSION - 1;
+            }
+        })
     }
 }
 
@@ -2087,11 +2170,12 @@ impl UsageLedger for MemoryStore {
         owner: &UserId,
         month: UsageMonth,
     ) -> Result<UsageMonthTotals, StoreError> {
-        let inner = self.lock();
-        Ok(UsageMonthTotals::of(
-            month,
-            inner.ledger.month_of(owner, month),
-        ))
+        self.inner.with(|inner| {
+            Ok(UsageMonthTotals::of(
+                month,
+                inner.ledger.month_of(owner, month),
+            ))
+        })
     }
 
     async fn thread_rows(
@@ -2099,16 +2183,17 @@ impl UsageLedger for MemoryStore {
         owner: &UserId,
         thread: ThreadId,
     ) -> Result<Vec<UsageRow>, StoreError> {
-        let inner = self.lock();
-        let mut rows: Vec<UsageRow> = inner
-            .ledger
-            .rows
-            .values()
-            .filter(|r| &r.owner == owner && r.key.thread == thread)
-            .cloned()
-            .collect();
-        rows.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(rows)
+        self.inner.with(|inner| {
+            let mut rows: Vec<UsageRow> = inner
+                .ledger
+                .rows
+                .values()
+                .filter(|r| &r.owner == owner && r.key.thread == thread)
+                .cloned()
+                .collect();
+            rows.sort_by(|a, b| a.key.cmp(&b.key));
+            Ok(rows)
+        })
     }
 
     async fn backfill(
@@ -2117,86 +2202,88 @@ impl UsageLedger for MemoryStore {
         limit: u32,
     ) -> Result<UsageBackfill, StoreError> {
         let limit = limit.max(1) as usize;
-        let mut inner = self.lock();
-        let mut due: Vec<ThreadId> = inner
-            .threads
-            .iter()
-            .filter(|(id, e)| {
-                after.is_none_or(|a| **id > a) && e.counted_through() < e.record.last_seq
-            })
-            .map(|(id, _)| *id)
-            .collect();
-        due.sort_unstable();
-        due.truncate(limit);
-        let mut page = UsageBackfill {
-            next: (due.len() == limit).then(|| due[limit - 1]),
-            ..UsageBackfill::default()
-        };
-        for id in due {
-            let Inner {
-                threads, ledger, ..
-            } = &mut *inner;
-            let Some(entry) = threads.get_mut(&id) else {
-                continue;
-            };
-            let from = entry.counted_through();
-            let usage = entry
-                .events
+        self.inner.with(|inner| {
+            let mut due: Vec<ThreadId> = inner
+                .threads
                 .iter()
-                .filter(|s| {
-                    s.event.seq > from && usage_change(&entry.record.owner, &s.event).is_some()
+                .filter(|(id, e)| {
+                    after.is_none_or(|a| **id > a) && e.counted_through() < e.record.last_seq
                 })
-                .count();
-            ledger.fold(
-                &entry.record.owner,
-                entry.events.iter().map(|s| &s.event),
-                from,
-            );
-            entry.usage_through = entry.record.last_seq;
-            page.threads += 1;
-            page.events += usage as u64;
-        }
-        Ok(page)
+                .map(|(id, _)| *id)
+                .collect();
+            due.sort_unstable();
+            due.truncate(limit);
+            let mut page = UsageBackfill {
+                next: (due.len() == limit).then(|| due[limit - 1]),
+                ..UsageBackfill::default()
+            };
+            for id in due {
+                let Inner {
+                    threads, ledger, ..
+                } = &mut *inner;
+                let Some(entry) = threads.get_mut(&id) else {
+                    continue;
+                };
+                let from = entry.counted_through();
+                let usage = entry
+                    .events
+                    .iter()
+                    .filter(|s| {
+                        s.event.seq > from && usage_change(&entry.record.owner, &s.event).is_some()
+                    })
+                    .count();
+                ledger.fold(
+                    &entry.record.owner,
+                    entry.events.iter().map(|s| &s.event),
+                    from,
+                );
+                entry.usage_through = entry.record.last_seq;
+                page.threads += 1;
+                page.events += usage as u64;
+            }
+            Ok(page)
+        })
     }
 
     async fn sweep(&self, before: UsageMonth, limit: u32) -> Result<u64, StoreError> {
-        let mut inner = self.lock();
-        let ledger = &mut inner.ledger;
-        // the oldest months first; within a month, the rows of threads that exist and then the erased
-        let mut old: Vec<(UsageMonth, Swept)> = ledger
-            .rows
-            .values()
-            .filter(|r| r.month < before)
-            .map(|r| (r.month, Swept::Live(r.key.clone())))
-            .collect();
-        old.extend(
-            ledger
-                .erased
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.month < before)
-                .map(|(i, r)| (r.month, Swept::Erased(i))),
-        );
-        old.sort();
-        old.truncate(limit.max(1) as usize);
-        let mut erased_gone = HashSet::new();
-        for (_, row) in &old {
-            match row {
-                Swept::Live(key) => {
-                    ledger.rows.remove(key);
-                }
-                Swept::Erased(i) => {
-                    erased_gone.insert(*i);
+        self.inner.with(|inner| {
+            let ledger = &mut inner.ledger;
+            // the oldest months first; within a month, the rows of threads that exist and then the erased
+            let mut old: Vec<(UsageMonth, Swept)> = ledger
+                .rows
+                .values()
+                .filter(|r| r.month < before)
+                .map(|r| (r.month, Swept::Live(r.key.clone())))
+                .collect();
+            old.extend(
+                ledger
+                    .erased
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| r.month < before)
+                    .map(|(i, r)| (r.month, Swept::Erased(i))),
+            );
+            old.sort();
+            old.truncate(limit.max(1) as usize);
+            let mut erased_gone = HashSet::new();
+            for (_, row) in &old {
+                match row {
+                    Swept::Live(key) => {
+                        ledger.rows.remove(key);
+                    }
+                    Swept::Erased(i) => {
+                        erased_gone.insert(*i);
+                    }
                 }
             }
-        }
-        let mut index = 0;
-        ledger.erased.retain(|_| {
-            let keep = !erased_gone.contains(&index);
-            index += 1;
-            keep
-        });
-        Ok(old.len() as u64)
+            let mut index = 0;
+            ledger.erased.retain(|_| {
+                let keep = !erased_gone.contains(&index);
+                index += 1;
+                keep
+            });
+            Ok(old.len() as u64)
+        })
     }
 }
 
@@ -2228,76 +2315,78 @@ impl ThreadSearch for MemoryStore {
                 }
             }
         }
-        let inner = self.lock();
-        let terms = &request.terms;
-        let mut found: Vec<SearchRow> = Vec::new();
-        if !terms.is_empty() {
-            for entry in inner.threads.values() {
-                let r = &entry.record;
-                if &r.owner != owner
-                    || entry.search_fold != search::FOLD_VERSION
-                    || (entry.search_through == 0 && r.last_seq > 0)
-                    || (is_edit(r) && !request.include_edits)
-                    || match request.archived {
-                        ArchivedFilter::Exclude => r.archived_at.is_some(),
-                        ArchivedFilter::Only => r.archived_at.is_none(),
-                        ArchivedFilter::Include => false,
+        self.inner.with(|inner| {
+            let terms = &request.terms;
+            let mut found: Vec<SearchRow> = Vec::new();
+            if !terms.is_empty() {
+                for entry in inner.threads.values() {
+                    let r = &entry.record;
+                    if &r.owner != owner
+                        || entry.search_fold != search::FOLD_VERSION
+                        || (entry.search_through == 0 && r.last_seq > 0)
+                        || (is_edit(r) && !request.include_edits)
+                        || match request.archived {
+                            ArchivedFilter::Exclude => r.archived_at.is_some(),
+                            ArchivedFilter::Only => r.archived_at.is_none(),
+                            ArchivedFilter::Include => false,
+                        }
+                    {
+                        continue;
                     }
-                {
-                    continue;
+                    // events a fork copied from a parent that still exists are the parent's words
+                    let copied_through = r
+                        .forked_from
+                        .filter(|f| f.thread_id.is_some())
+                        .map(|f| f.seq);
+                    let mut messages: Vec<crate::MatchedMessage> =
+                        search::searched_messages(entry.events.iter().map(|s| &s.event))
+                            .into_iter()
+                            .filter(|m| {
+                                (m.seq <= entry.search_through
+                                    || entry.search_ahead.contains(&m.seq))
+                                    && copied_through.is_none_or(|cut| m.seq > cut)
+                                    && terms.matches(&m.text)
+                            })
+                            .map(|m| crate::MatchedMessage {
+                                seq: m.seq,
+                                role: m.role,
+                                at: m.at,
+                                text: m.text,
+                            })
+                            .collect();
+                    messages.sort_by_key(|m| std::cmp::Reverse(m.seq));
+                    let rank = if terms.matches(&r.title) {
+                        SearchRank::Title
+                    } else if r.description.as_deref().is_some_and(|d| terms.matches(d)) {
+                        SearchRank::Description
+                    } else if !messages.is_empty() {
+                        SearchRank::Messages
+                    } else {
+                        continue;
+                    };
+                    let message_hits = u32::try_from(messages.len()).unwrap_or(u32::MAX);
+                    messages.truncate(search::MAX_MESSAGE_HITS);
+                    found.push(SearchRow {
+                        thread: r.clone(),
+                        rank,
+                        messages,
+                        message_hits,
+                    });
                 }
-                // events a fork copied from a parent that still exists are the parent's words
-                let copied_through = r
-                    .forked_from
-                    .filter(|f| f.thread_id.is_some())
-                    .map(|f| f.seq);
-                let mut messages: Vec<crate::MatchedMessage> =
-                    search::searched_messages(entry.events.iter().map(|s| &s.event))
-                        .into_iter()
-                        .filter(|m| {
-                            (m.seq <= entry.search_through || entry.search_ahead.contains(&m.seq))
-                                && copied_through.is_none_or(|cut| m.seq > cut)
-                                && terms.matches(&m.text)
-                        })
-                        .map(|m| crate::MatchedMessage {
-                            seq: m.seq,
-                            role: m.role,
-                            at: m.at,
-                            text: m.text,
-                        })
-                        .collect();
-                messages.sort_by_key(|m| std::cmp::Reverse(m.seq));
-                let rank = if terms.matches(&r.title) {
-                    SearchRank::Title
-                } else if r.description.as_deref().is_some_and(|d| terms.matches(d)) {
-                    SearchRank::Description
-                } else if !messages.is_empty() {
-                    SearchRank::Messages
-                } else {
-                    continue;
-                };
-                let message_hits = u32::try_from(messages.len()).unwrap_or(u32::MAX);
-                messages.truncate(search::MAX_MESSAGE_HITS);
-                found.push(SearchRow {
-                    thread: r.clone(),
-                    rank,
-                    messages,
-                    message_hits,
-                });
             }
-        }
-        found.sort_by(|a, b| {
-            b.rank
-                .cmp(&a.rank)
-                .then_with(|| b.thread.id.cmp(&a.thread.id))
-        });
-        if let Some(SearchPosition { rank, thread }) = request.after {
-            found.retain(|row| row.rank < rank || (row.rank == rank && row.thread.id < thread));
-        }
-        let limit = request.limit.max(1) as usize;
-        let more = found.len() > limit;
-        found.truncate(limit);
-        Ok(SearchRows { rows: found, more })
+            found.sort_by(|a, b| {
+                b.rank
+                    .cmp(&a.rank)
+                    .then_with(|| b.thread.id.cmp(&a.thread.id))
+            });
+            if let Some(SearchPosition { rank, thread }) = request.after {
+                found.retain(|row| row.rank < rank || (row.rank == rank && row.thread.id < thread));
+            }
+            let limit = request.limit.max(1) as usize;
+            let more = found.len() > limit;
+            found.truncate(limit);
+            Ok(SearchRows { rows: found, more })
+        })
     }
 
     async fn backfill_search(
@@ -2307,56 +2396,58 @@ impl ThreadSearch for MemoryStore {
         rebuild: bool,
     ) -> Result<SearchBackfill, StoreError> {
         let limit = limit.max(1) as usize;
-        let mut inner = self.lock();
-        let mut due: Vec<ThreadId> = inner
-            .threads
-            .iter()
-            .filter(|(id, e)| {
-                after.is_none_or(|a| **id > a)
-                    && (rebuild
-                        || e.search_through < e.record.last_seq
-                        || e.search_fold != search::FOLD_VERSION)
-            })
-            .map(|(id, _)| *id)
-            .collect();
-        due.sort_unstable();
-        due.truncate(limit);
-        let mut page = SearchBackfill {
-            next: (due.len() == limit).then(|| due[limit - 1]),
-            ..SearchBackfill::default()
-        };
-        for id in due {
-            let Some(entry) = inner.threads.get_mut(&id) else {
-                continue;
+        self.inner.with(|inner| {
+            let mut due: Vec<ThreadId> = inner
+                .threads
+                .iter()
+                .filter(|(id, e)| {
+                    after.is_none_or(|a| **id > a)
+                        && (rebuild
+                            || e.search_through < e.record.last_seq
+                            || e.search_fold != search::FOLD_VERSION)
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            due.sort_unstable();
+            due.truncate(limit);
+            let mut page = SearchBackfill {
+                next: (due.len() == limit).then(|| due[limit - 1]),
+                ..SearchBackfill::default()
             };
-            let from = if rebuild || entry.search_fold != search::FOLD_VERSION {
-                0
-            } else {
-                entry.search_through
-            };
-            let seen = search::searched_messages(entry.events.iter().map(|s| &s.event))
-                .into_iter()
-                .filter(|m| m.seq > from)
-                .count();
-            entry.search_through = entry.record.last_seq;
-            entry.search_fold = search::FOLD_VERSION;
-            entry.search_ahead.clear();
-            page.threads += 1;
-            page.messages += seen as u64;
-        }
-        Ok(page)
+            for id in due {
+                let Some(entry) = inner.threads.get_mut(&id) else {
+                    continue;
+                };
+                let from = if rebuild || entry.search_fold != search::FOLD_VERSION {
+                    0
+                } else {
+                    entry.search_through
+                };
+                let seen = search::searched_messages(entry.events.iter().map(|s| &s.event))
+                    .into_iter()
+                    .filter(|m| m.seq > from)
+                    .count();
+                entry.search_through = entry.record.last_seq;
+                entry.search_fold = search::FOLD_VERSION;
+                entry.search_ahead.clear();
+                page.threads += 1;
+                page.messages += seen as u64;
+            }
+            Ok(page)
+        })
     }
 
     async fn search_backlog(&self, cap: u32) -> Result<u32, StoreError> {
-        let inner = self.lock();
-        let behind = inner
-            .threads
-            .values()
-            .filter(|e| {
-                e.search_through < e.record.last_seq || e.search_fold != search::FOLD_VERSION
-            })
-            .take(cap as usize)
-            .count();
-        Ok(u32::try_from(behind).unwrap_or(u32::MAX))
+        self.inner.with(|inner| {
+            let behind = inner
+                .threads
+                .values()
+                .filter(|e| {
+                    e.search_through < e.record.last_seq || e.search_fold != search::FOLD_VERSION
+                })
+                .take(cap as usize)
+                .count();
+            Ok(u32::try_from(behind).unwrap_or(u32::MAX))
+        })
     }
 }

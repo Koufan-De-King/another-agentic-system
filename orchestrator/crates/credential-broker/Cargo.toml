@@ -9,13 +9,14 @@ description = "CredentialBroker (ADR 0046): keeps the credentials of a person's 
 readme = "README.md"
 
 [dependencies]
+orch-cell.workspace = true
 orch-core.workspace = true
 orch-ports.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 jiff.workspace = true
-tokio = { workspace = true, features = ["sync", "time", "net", "rt"] }
+tokio = { workspace = true, features = ["time", "net", "rt"] }
 reqwest.workspace = true
 rustls.workspace = true
 url.workspace = true

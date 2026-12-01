@@ -1026,9 +1026,7 @@
     "ProvisionedKind": {
       "description": "The kinds of agent made for each person. The shared chat agent is never one of them.",
       "enum": [
-        "coder",
-        "workspace",
-        "factory"
+        "coder"
       ],
       "type": "string"
     },
@@ -1050,7 +1048,7 @@
           "type": "object"
         },
         "kinds": {
-          "description": "The kinds made for each person (`coder`, `workspace`, `factory`), at least one, each once. The shared chat agent is never provisioned.",
+          "description": "The kinds made for each person (`coder`), at least one, each once. The shared chat agent is never provisioned.",
           "items": {
             "$ref": "#/$defs/ProvisionedKind"
           },
@@ -1452,7 +1450,7 @@
     },
     "ServerInternal": {
       "additionalProperties": false,
-      "description": "The internal listener the run routes are served on (ADR 0084 decision 5): its own address, the orchestrator's bearer token (the bind and the unbind), one token per agent (the lease) and, when the deployment runs the operator's meter, the meter's (the account, ADR 0108). Every token is a reference; a value is never in the file. Only a process that serves routes binds it, so a worker that shares the file reads and checks the section and opens nothing.",
+      "description": "The internal listener the run routes are served on (ADR 0084 decision 5): its own address, the orchestrator's bearer token (the bind and the unbind), one token per agent (the lease) and, when the deployment runs the operator's meter, the meter's (the account, ADR 0108) and, when it runs the injector, the injector's (the lease, ADR 0084). Every token is a reference; a value is never in the file. Only a process that serves routes binds it, so a worker that shares the file reads and checks the section and opens nothing.",
       "properties": {
         "agents": {
           "additionalProperties": {
@@ -1460,6 +1458,10 @@
           },
           "description": "The token of each agent, by agent id: the one `GET /internal/runs/{run}/lease` presents, and it may lease only the runs bound to it. At least 32 bytes each, and no two the same.",
           "type": "object"
+        },
+        "injector": {
+          "$ref": "#/$defs/SecretRef",
+          "description": "The token of the model-credential injector (ADR 0084 decision 2, ADR 0101 amended 2026-11-30): the one caller besides the orchestrator and the run's own agent that may read `GET /internal/runs/{run}/lease`, and it may do nothing else. At least 32 bytes, and not the token of another caller. Absent: no injector may ask, and its every lease lookup is a `401`."
         },
         "listen": {
           "default": "0.0.0.0:8081",

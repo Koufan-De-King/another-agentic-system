@@ -2844,6 +2844,7 @@ dependencies = [
  "getrandom 0.3.4",
  "jiff",
  "orch-a2a-mapping",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "orch-prompt-signer-static",
@@ -2885,6 +2886,7 @@ dependencies = [
  "orch-a2a-mapping",
  "orch-agent-a2a",
  "orch-agent-adam",
+ "orch-cell",
  "orch-core",
  "orch-pg-connect",
  "orch-ports",
@@ -2920,6 +2922,7 @@ version = "0.1.0"
 dependencies = [
  "jsonschema",
  "orch-agui-proto",
+ "orch-cell",
  "proptest",
  "serde",
  "serde_json",
@@ -2943,6 +2946,7 @@ dependencies = [
  "orch-artifacts-fs",
  "orch-auth-header",
  "orch-auth-jwt",
+ "orch-cell",
  "orch-chat-kit",
  "orch-core",
  "orch-credential-broker",
@@ -2980,6 +2984,7 @@ dependencies = [
  "hmac 0.12.1",
  "jiff",
  "jsonschema",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "orch-thread-token",
@@ -3003,6 +3008,7 @@ dependencies = [
  "bytes",
  "futures",
  "jiff",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "serde",
@@ -3026,6 +3032,7 @@ dependencies = [
  "jiff",
  "object_store",
  "orch-artifacts-fs",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "percent-encoding",
@@ -3057,6 +3064,7 @@ dependencies = [
  "base64 0.22.1",
  "jsonwebtoken",
  "orch-auth-jwt",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "reqwest",
@@ -3068,6 +3076,13 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "orch-cell"
+version = "0.1.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]
@@ -3085,6 +3100,7 @@ name = "orch-config"
 version = "0.1.0"
 dependencies = [
  "jsonschema",
+ "orch-cell",
  "schemars",
  "secrecy",
  "serde",
@@ -3119,6 +3135,7 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "jiff",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "reqwest",
@@ -3154,6 +3171,7 @@ dependencies = [
  "orch-artifacts-fs",
  "orch-artifacts-s3",
  "orch-auth-header",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "orch-registry-platform",
@@ -3199,6 +3217,7 @@ dependencies = [
 name = "orch-log-filter"
 version = "0.1.0"
 dependencies = [
+ "orch-cell",
  "tracing",
  "tracing-subscriber",
 ]
@@ -3208,6 +3227,7 @@ name = "orch-model-openai"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "reqwest",
@@ -3224,6 +3244,7 @@ name = "orch-pg-connect"
 version = "0.1.0"
 dependencies = [
  "deadpool-postgres",
+ "orch-cell",
  "percent-encoding",
  "rustls",
  "thiserror",
@@ -3255,6 +3276,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "jiff",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "rcgen",
@@ -3282,6 +3304,7 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "jiff",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "orch-prompt-statement",
@@ -3305,6 +3328,7 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "orch-prompt-statement",
@@ -3333,6 +3357,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "jiff",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "rcgen",
@@ -3353,6 +3378,7 @@ name = "orch-registry-platform"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "proptest",
@@ -3433,6 +3459,7 @@ dependencies = [
  "deadpool-postgres",
  "futures",
  "jiff",
+ "orch-cell",
  "orch-core",
  "orch-credential-broker",
  "orch-pg-connect",
@@ -3455,6 +3482,7 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "jiff",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "rusqlite",
@@ -3482,6 +3510,7 @@ dependencies = [
  "orch-api",
  "orch-app",
  "orch-auth-header",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "reqwest",
@@ -3505,6 +3534,7 @@ dependencies = [
  "orch-api",
  "orch-app",
  "orch-auth-header",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "orch-testsupport",
@@ -3534,6 +3564,7 @@ dependencies = [
  "orch-api",
  "orch-app",
  "orch-auth-header",
+ "orch-cell",
  "orch-core",
  "orch-credential-broker",
  "orch-log-filter",
@@ -3570,6 +3601,7 @@ dependencies = [
  "orch-api",
  "orch-app",
  "orch-auth-header",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "reqwest",
@@ -3603,6 +3635,7 @@ dependencies = [
  "futures",
  "orch-api",
  "orch-app",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "orch-signed-request",
@@ -3646,6 +3679,7 @@ dependencies = [
  "http",
  "hyper-util",
  "jiff",
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "orch-signed-request",
@@ -3666,6 +3700,7 @@ dependencies = [
 name = "orch-window"
 version = "0.1.0"
 dependencies = [
+ "orch-cell",
  "orch-core",
  "orch-ports",
  "orch-window",
@@ -3695,6 +3730,7 @@ dependencies = [
  "orch-artifacts-s3",
  "orch-auth-header",
  "orch-auth-jwt",
+ "orch-cell",
  "orch-config",
  "orch-core",
  "orch-credential-broker",

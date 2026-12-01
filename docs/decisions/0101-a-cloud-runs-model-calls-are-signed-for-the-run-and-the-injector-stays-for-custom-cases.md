@@ -11,6 +11,8 @@ sidebarTitle: "0101 · A cloud run's calls are signed"
   (the prompt statement and the gateway's verifier) and [ADR 0009](0009-swappable-implementations-at-build-time.md)
   (ports). **Amended 2026-11-26 (two owner decisions):** the PKI is **one agents intermediate**, with the person and the run in each run's leaf (section 5; an intermediate per person is a rejected alternative), and the orchestrator's own model calls are **signed with the orchestrator's own certificate**, not sent through the injector (section 7). Names marked *(proposed)* are this record's until the slices fix them. The number 0100 is taken by the cold-thread archive, so this record is 0101.
 
+- **Amended 2026-11-30:** the injector is the bridge now, until the signed path is live. See *Amended (2026-11-30)* at the end.
+
 ## Context
 
 **The owner's direction, 2026-11-26.** He first asked why the agents and the model gateway do not use signatures as the
@@ -301,3 +303,31 @@ better name is the broker's to choose, with the fixtures. They are `application/
 - *Unverified:* no broker, adam or platform implements v1 yet, so the fixtures have not been read by a real issuer or a
   real signer. The statuses above are this amendment's proposal; a later slice that disagrees changes them **and** the
   fixtures in one change.
+
+### Amended (2026-11-30): the injector is the bridge to the signed path
+
+**The owner's decision, 2026-11-30.** He chose to build the model-credential injector as a short bridge to the signed path of this record. The signed path follows. Until it is live, the injector carries cloud runs' model calls.
+
+This amendment changes what the injector is *today*. It does not change the signed path, the run certificate or the slices above.
+
+**Decision.**
+
+1. **The injector adds the deployment's gateway key and the person's account id.** Both come from the run lease. There is no token exchange.
+2. **The agent is identified by the network.** adam sends `X-Run-Id` and no `Authorization` (`MODEL_AUTH=injector`, adam-rs ADR 0067). Authorino's identity is `anonymous`. A `NetworkPolicy` on the injector's Envoy Service admits only the agents' namespace or selector. The `tokenReview` mode stays an option.
+3. **The injector reads no budget of its own.** `injector.budget` is optional. Without it there is no Lua 402 filter, no budget metadata and no ledger secret. The `llm.` gateway's limiter stays the one check. It runs in shadow mode for now.
+4. **The account header is a value.** `injector.accountHeader` names it. The production gateway strips `x-account-id` from clients, so production uses another name, such as `x-injected-account`.
+5. **The injector has its own `ClusterIP` Gateway.** It is separate from the `llm.` gateway.
+6. **The lease lookup has a caller.** The orchestrator reads the injector's token as `server.internal.injector` ([ADR 0084](0084-the-run-lease-the-broker-binds-a-run-and-lends-its-model-credential.md), decision 2). Before, no caller presented as the injector, so every lookup was a `401`.
+7. **The chart's `Authorino` reads only its own `AuthConfig`s,** by the label `agentic.vymalo.com/authorino`.
+8. **A kind run at the cluster's versions comes before going live.** The versions are Envoy Gateway v1.8.2 and Authorino operator 0.24.0.
+
+**Consequences.**
+
+* **Easier:** a cloud run reaches the model now, with the budget kept in one place, the `llm.` gateway.
+* **Harder:** in `anonymous` mode the run id names the lease and the network is the whole identity. Any pod of the admitted namespace can name any run id it knows. The run id is not a secret. Admit the agents' namespace and nothing else.
+* **The orchestrator's own model calls** carry no run id, so they do not go through the injector in this mode.
+* **When the signed path is live,** the `anonymous` mode and `server.internal.injector` go away with the injector.
+
+*Verified 2026-11-30:* the chart renders the bridge. It refuses an empty agents' namespace (`deploy/chart/tests/render-check.sh`).
+adam's call shape is `X-Run-Id` and no `Authorization`, read in adam-rs `crates/adam-model/src/credentials.rs` at v0.9.0. *Unverified here:* the kind run, in `dev/agent-router-spike/bridge.sh`.
+The result is on the pull request that added it.

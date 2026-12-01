@@ -10,10 +10,11 @@
 //! and then answers what each test scripts.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::io;
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -51,7 +52,7 @@ type Script = dyn Fn(&str, &Value) -> Reply + Send + Sync;
 struct Shared {
     script: Box<Script>,
     /// The `method` of every request, in order.
-    requests: Mutex<Vec<String>>,
+    requests: Cell<Vec<String>>,
     /// Bytes handed to the socket by endless bodies.
     produced: AtomicUsize,
     /// Set when an endless body is dropped: the connection was closed under it.
@@ -76,7 +77,7 @@ impl Hostile {
     ) -> Self {
         let shared = Arc::new(Shared {
             script: Box::new(script),
-            requests: Mutex::new(Vec::new()),
+            requests: Cell::new(Vec::new()),
             produced: AtomicUsize::new(0),
             cut: AtomicBool::new(false),
         });
@@ -95,11 +96,7 @@ impl Hostile {
     fn requests(&self, method: &str) -> usize {
         self.shared
             .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|m| *m == method)
-            .count()
+            .with(|state| state.iter().filter(|m| *m == method).count())
     }
 
     async fn saw_the_connection_closed(&self) -> bool {
@@ -146,7 +143,7 @@ async fn handle(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let method = request["method"].as_str().unwrap_or_default().to_owned();
     let id = request["id"].clone();
-    shared.requests.lock().unwrap().push(method.clone());
+    shared.requests.with(|state| state.push(method.clone()));
     let reply = match method.as_str() {
         "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
         "initialize" => {

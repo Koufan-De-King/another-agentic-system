@@ -184,3 +184,9 @@ use-cases."* ADR 0101 (accepted 2026-11-26) changes what this record's lease is 
    attribute the last minutes of a run pod (idle up to 900 s, backfilled up to 24 hours). The **lease stays revoked at the end**:
    no credential outlives the job. The meter sends the pod's annotation `adam.vymalo.com/run-id` (the label is a hash the broker
    does not know).
+
+### Status note, 2026-11-30: the injector has a token key, and it is the bridge ([ADR 0101](0101-a-cloud-runs-model-calls-are-signed-for-the-run-and-the-injector-stays-for-custom-cases.md), amended 2026-11-30)
+
+The configuration has `server.internal.injector`, a secret reference of at least 32 bytes. The binary calls `SharedTokens::with_injector` with it, so the injector's lease lookup is answered. Before, every lookup was a `401`.
+
+The injector no longer reads the budget, unless `injector.budget.url` is set. Decision 7 of this record, the balance read, is now optional. The agent is identified by a `NetworkPolicy` and an `anonymous` Authorino identity in the bridge mode.

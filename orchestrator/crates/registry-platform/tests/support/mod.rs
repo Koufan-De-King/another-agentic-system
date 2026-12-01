@@ -3,8 +3,9 @@
 //! journal of every request it saw.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -60,8 +61,8 @@ pub struct Seen {
 }
 
 pub struct Registry {
-    pub script: Mutex<Script>,
-    pub journal: Mutex<Vec<Seen>>,
+    pub script: Cell<Script>,
+    pub journal: Cell<Vec<Seen>>,
     pub hits: AtomicUsize,
 }
 
@@ -92,10 +93,11 @@ async fn serve(State(registry): State<Arc<Registry>>, headers: HeaderMap) -> Res
         if_none_match: header_of(&headers, header::IF_NONE_MATCH),
         if_modified_since: header_of(&headers, header::IF_MODIFIED_SINCE),
     };
-    registry.journal.lock().unwrap().push(seen.clone());
+    registry.journal.with(|state| state.push(seen.clone()));
     let (mode, delay) = {
-        let script = registry.script.lock().unwrap();
-        (script.mode.clone(), script.delay)
+        registry
+            .script
+            .with(|script| (script.mode.clone(), script.delay))
     };
     if !delay.is_zero() {
         tokio::time::sleep(delay).await;
@@ -111,77 +113,78 @@ async fn serve(State(registry): State<Arc<Registry>>, headers: HeaderMap) -> Res
 
 /// The response for `mode`, or `None` to never answer. No `.await` while the script is locked.
 fn answer(registry: &Registry, mode: &Mode, seen: &Seen) -> Option<Response> {
-    let script = registry.script.lock().unwrap();
-    if let Some(token) = &script.token
-        && seen.authorization.as_deref() != Some(format!("Bearer {token}").as_str())
-    {
-        return Some((StatusCode::UNAUTHORIZED, "no").into_response());
-    }
-    Some(match mode {
-        Mode::Hang => return None,
-        Mode::Status(code) => StatusCode::from_u16(*code).unwrap().into_response(),
-        Mode::Redirect => (
-            StatusCode::FOUND,
-            [(header::LOCATION, "http://127.0.0.1:1/elsewhere")],
-        )
-            .into_response(),
-        Mode::Raw { content_type, body } => (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, content_type.clone())],
-            body.clone(),
-        )
-            .into_response(),
-        Mode::Serve => {
-            let mut response_headers: Vec<(HeaderName, String)> = Vec::new();
-            if let Some(v) = &script.cache_control {
-                response_headers.push((header::CACHE_CONTROL, v.clone()));
-            }
-            if let Some(v) = &script.age {
-                response_headers.push((header::AGE, v.clone()));
-            }
-            if let Some(v) = &script.etag {
-                response_headers.push((header::ETAG, v.clone()));
-            }
-            if let Some(v) = &script.last_modified {
-                response_headers.push((header::LAST_MODIFIED, v.clone()));
-            }
-            let unchanged =
-                match (&script.etag, &seen.if_none_match) {
-                    (Some(etag), Some(asked)) => etag == asked,
-                    _ => false,
-                } || match (&script.last_modified, &seen.if_modified_since, &script.etag) {
-                    (Some(date), Some(asked), None) => date == asked,
-                    _ => false,
-                };
-            let mut response = if unchanged {
-                StatusCode::NOT_MODIFIED.into_response()
-            } else {
-                let body = json!({"linkset": [{
-                    "anchor": "https://platform.example.com/registry/v1/agents",
-                    "profile": [{"href": PROFILE}],
-                    "item": script.items,
-                }]});
-                (
-                    StatusCode::OK,
-                    [(header::CONTENT_TYPE, script.content_type.clone())],
-                    body.to_string(),
-                )
-                    .into_response()
-            };
-            for (name, value) in response_headers {
-                response
-                    .headers_mut()
-                    .insert(name, HeaderValue::from_str(&value).unwrap());
-            }
-            response
+    registry.script.with(|script| {
+        if let Some(token) = &script.token
+            && seen.authorization.as_deref() != Some(format!("Bearer {token}").as_str())
+        {
+            return Some((StatusCode::UNAUTHORIZED, "no").into_response());
         }
+        Some(match mode {
+            Mode::Hang => return None,
+            Mode::Status(code) => StatusCode::from_u16(*code).unwrap().into_response(),
+            Mode::Redirect => (
+                StatusCode::FOUND,
+                [(header::LOCATION, "http://127.0.0.1:1/elsewhere")],
+            )
+                .into_response(),
+            Mode::Raw { content_type, body } => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, content_type.clone())],
+                body.clone(),
+            )
+                .into_response(),
+            Mode::Serve => {
+                let mut response_headers: Vec<(HeaderName, String)> = Vec::new();
+                if let Some(v) = &script.cache_control {
+                    response_headers.push((header::CACHE_CONTROL, v.clone()));
+                }
+                if let Some(v) = &script.age {
+                    response_headers.push((header::AGE, v.clone()));
+                }
+                if let Some(v) = &script.etag {
+                    response_headers.push((header::ETAG, v.clone()));
+                }
+                if let Some(v) = &script.last_modified {
+                    response_headers.push((header::LAST_MODIFIED, v.clone()));
+                }
+                let unchanged =
+                    match (&script.etag, &seen.if_none_match) {
+                        (Some(etag), Some(asked)) => etag == asked,
+                        _ => false,
+                    } || match (&script.last_modified, &seen.if_modified_since, &script.etag) {
+                        (Some(date), Some(asked), None) => date == asked,
+                        _ => false,
+                    };
+                let mut response = if unchanged {
+                    StatusCode::NOT_MODIFIED.into_response()
+                } else {
+                    let body = json!({"linkset": [{
+                        "anchor": "https://platform.example.com/registry/v1/agents",
+                        "profile": [{"href": PROFILE}],
+                        "item": script.items,
+                    }]});
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, script.content_type.clone())],
+                        body.to_string(),
+                    )
+                        .into_response()
+                };
+                for (name, value) in response_headers {
+                    response
+                        .headers_mut()
+                        .insert(name, HeaderValue::from_str(&value).unwrap());
+                }
+                response
+            }
+        })
     })
 }
 
 impl Server {
     pub async fn start() -> Server {
         let registry = Arc::new(Registry {
-            script: Mutex::new(Script {
+            script: Cell::new(Script {
                 items: Vec::new(),
                 mode: Mode::Serve,
                 cache_control: Some("no-store".to_owned()),
@@ -194,7 +197,7 @@ impl Server {
                 token: None,
                 delay: Duration::ZERO,
             }),
-            journal: Mutex::new(Vec::new()),
+            journal: Cell::new(Vec::new()),
             hits: AtomicUsize::new(0),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -213,7 +216,7 @@ impl Server {
     }
 
     pub fn script<T>(&self, f: impl FnOnce(&mut Script) -> T) -> T {
-        f(&mut self.registry.script.lock().unwrap())
+        self.registry.script.with(f)
     }
 
     pub fn hits(&self) -> usize {
@@ -221,7 +224,7 @@ impl Server {
     }
 
     pub fn journal(&self) -> Vec<Seen> {
-        self.registry.journal.lock().unwrap().clone()
+        self.registry.journal.with(|state| state.clone())
     }
 
     pub fn push(&self, item: Value) {

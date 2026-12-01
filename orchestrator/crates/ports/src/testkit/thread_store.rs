@@ -9014,6 +9014,115 @@ pub async fn two_messages_at_once_one_passes<S: ThreadStore>(store: S) {
     }
 }
 
+/// Two **first messages** at once from a person with one place: one thread is created, the other
+/// is told there is no room and leaves no thread behind (ADR 0081, decision 3). Repeated, so a
+/// store that counts before creating instead of inside the create is caught.
+pub async fn two_first_messages_at_once_one_passes<S: ThreadStore>(store: S) {
+    use crate::Admission;
+    let store = Arc::new(store);
+    for round in 0..15u128 {
+        let owner = UserId::new(&format!("creator{round}@example.com"));
+        let (a, b) = (round * 10 + 1, round * 10 + 2);
+        let ask = |n: u128| {
+            let store = Arc::clone(&store);
+            let owner = owner.clone();
+            async move {
+                store
+                    .admit_create_thread(
+                        1,
+                        new_thread(&owner, n),
+                        commit(ThreadState::Queued, vec![], vec![delegate(n)]),
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        let (x, y) = tokio::join!(ask(a), ask(b));
+        let admitted = [&x, &y]
+            .iter()
+            .filter(|r| matches!(r, Admission::Admitted(CommitOutcome::Applied { .. })))
+            .count();
+        assert_eq!(admitted, 1, "round {round}: {x:?} {y:?}");
+        assert!(
+            [&x, &y]
+                .iter()
+                .any(|r| matches!(r, Admission::NoRoom { .. })),
+            "round {round}: {x:?} {y:?}"
+        );
+        // the refused one wrote nothing: exactly one of the two threads exists
+        let exists = store
+            .get_thread(Some(&owner), thread_id(a))
+            .await
+            .unwrap()
+            .is_some() as u8
+            + store
+                .get_thread(Some(&owner), thread_id(b))
+                .await
+                .unwrap()
+                .is_some() as u8;
+        assert_eq!(
+            exists, 1,
+            "round {round}: a refused first message left a thread behind"
+        );
+    }
+}
+
+/// A person under the limit creates a thread as before: version 1, its event and its delegation.
+/// At the limit the create is refused and the thread is not there; another person is not counted.
+pub async fn a_first_message_under_the_limit_sees_no_change<S: ThreadStore>(store: S) {
+    use crate::Admission;
+    let create = |n: u128, who: UserId, limit: u32| {
+        let store = &store;
+        async move {
+            store
+                .admit_create_thread(
+                    limit,
+                    new_thread(&who, n),
+                    commit(
+                        ThreadState::Queued,
+                        vec![user_event("hi", None)],
+                        vec![delegate(n)],
+                    ),
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let Admission::Admitted(outcome) = create(1, alice(), 2).await else {
+        panic!("alice has room");
+    };
+    let (thread, events) = applied(outcome);
+    assert_eq!(thread.version, 1);
+    assert_eq!(
+        events.len(),
+        1,
+        "the first message, and nothing else in the log"
+    );
+    assert_eq!(
+        store.list_open_outbox(thread_id(1)).await.unwrap().len(),
+        1,
+        "the first message's delegation is written with the thread"
+    );
+    // bob's first message does not count against alice's place
+    assert!(matches!(
+        create(2, bob(), 1).await,
+        Admission::Admitted(CommitOutcome::Applied { .. })
+    ));
+    // alice's next one is refused, and leaves no thread
+    assert_eq!(
+        create(3, alice(), 1).await,
+        Admission::NoRoom { running: 1 }
+    );
+    assert!(
+        store
+            .get_thread(Some(&alice()), thread_id(3))
+            .await
+            .unwrap()
+            .is_none(),
+        "a refused first message writes no thread"
+    );
+}
+
 /// A person under the limit sees no change: the commit is what `commit` would have made. At the
 /// limit nothing is written, another person is not counted, and a job that finished makes room.
 pub async fn a_person_under_the_limit_sees_no_change<S: ThreadStore>(store: S) {

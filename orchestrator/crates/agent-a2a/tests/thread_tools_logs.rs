@@ -8,8 +8,9 @@
 //! process with the tests that run in parallel in `thread_tools.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -36,11 +37,11 @@ fn grant() -> ToolsGrant {
 
 /// A `tracing` writer that keeps what it is given.
 #[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
+struct Captured(Arc<Cell<Vec<u8>>>);
 
 impl io::Write for Captured {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0.with(|state| state.extend_from_slice(buf));
         Ok(buf.len())
     }
 
@@ -172,7 +173,7 @@ async fn the_token_is_in_the_message_and_nowhere_else() {
         assert!(!shown.contains(KEY), "{shown}");
     }
     // And no log line of the whole send holds the token or the key.
-    let log = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
+    let log = String::from_utf8_lossy(&captured.0.get()).into_owned();
     assert!(
         log.len() > 100,
         "the capture heard nothing, so it proves nothing: {log:?}"

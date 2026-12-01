@@ -8,8 +8,7 @@
 
 mod support;
 
-use std::sync::Mutex;
-
+use orch_cell::Cell;
 use orch_ports::testkit::prompt_signer as kit;
 use orch_ports::{AttestedPayload, PromptSigner, SignedStatement, SignerError, SignerState};
 use orch_prompt_signer_static::StaticPromptSigner;
@@ -36,7 +35,7 @@ enum Break {
 struct Broken {
     inner: StaticPromptSigner,
     how: Break,
-    first: Mutex<Option<SignedStatement>>,
+    first: Cell<Option<SignedStatement>>,
 }
 
 fn b64u(bytes: &[u8]) -> String {
@@ -71,8 +70,7 @@ impl PromptSigner for Broken {
                 parts[2] = b64u(&signature);
             }
             Break::ReplaysTheFirstStatement => {
-                let mut first = self.first.lock().unwrap();
-                return Ok(first.get_or_insert(good).clone());
+                return Ok(self.first.with(|first| first.get_or_insert(good).clone()));
             }
             Break::LiesAboutItsState | Break::SignsWhenUnavailable | Break::Nothing => {}
         }
@@ -96,7 +94,7 @@ fn broken(how: Break) -> Broken {
     Broken {
         inner: support::signer(),
         how,
-        first: Mutex::new(None),
+        first: Cell::new(None),
     }
 }
 

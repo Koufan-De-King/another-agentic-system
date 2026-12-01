@@ -24,6 +24,7 @@ use crate::codec::{
     outbox_cols, outbox_from_row, parse_enum, thread_cols, thread_from_row, to_db, ts,
 };
 use crate::error::{SqlError, is_unique_violation, migrate_err, refused_while_starting, store_err};
+use crate::notify::notify;
 use crate::search;
 use crate::sql::{Executor, PgPool, Tx, query, query_as, query_scalar, retrying};
 use crate::usage;
@@ -81,7 +82,8 @@ fn migrator() -> Result<Migrator, StoreError> {
         "0042_owner_move.sql",
         "0043_owner_functions_pin_search_path.sql",
         "0044_user_memories.sql",
-        "0045_events_kind_index.sql",
+        "0045_search_indexes.sql",
+        "0046_events_kind_index.sql",
     )
     .map_err(migrate_err)?;
     Migrator::new(MIGRATIONS_TABLE, migrations).map_err(migrate_err)
@@ -308,8 +310,33 @@ impl PgStore {
         first: Commit,
         child: bool,
     ) -> Result<ChildThread, StoreError> {
-        // `READ COMMITTED`: the port lets the first commit arm watches, under their keys' locks
         let mut tx = self.begin_commit().await?;
+        match self
+            .insert_thread_in(&mut tx, new, fork, first, child)
+            .await
+        {
+            Ok(created) => {
+                tx.commit().await.map_err(store_err)?;
+                Ok(created)
+            }
+            Err(e) => {
+                rollback(tx).await;
+                Err(e)
+            }
+        }
+    }
+
+    /// [`insert_thread`] inside the caller's transaction: the admission of a first message counts
+    /// and creates in one transaction (ADR 0081, decision 3). An error leaves the transaction to
+    /// the caller, which rolls it back.
+    async fn insert_thread_in(
+        &self,
+        tx: &mut Tx,
+        new: NewThreadRecord,
+        fork: Option<ForkOrigin>,
+        first: Commit,
+        child: bool,
+    ) -> Result<ChildThread, StoreError> {
         let cut = fork.map_or(0, |o| o.cut);
         if child && let Some(of) = &new.child_of {
             // KEY SHARE: the parent cannot be deleted under us, and its own commits go on.
@@ -323,11 +350,9 @@ impl PgStore {
             .await
             .map_err(store_err)?;
             let Some(parent) = parent else {
-                rollback(tx).await;
                 return Err(StoreError::NotFound);
             };
             if parent.try_get::<_, bool>("is_child").map_err(store_err)? {
-                rollback(tx).await;
                 return Err(StoreError::Refused("nested_child"));
             }
             let found = query(concat!(
@@ -342,7 +367,6 @@ impl PgStore {
             .map_err(store_err)?;
             if let Some(found) = found {
                 let record = thread_from_row(&found)?;
-                rollback(tx).await;
                 return Ok(ChildThread::Existing(record));
             }
         }
@@ -357,11 +381,9 @@ impl PgStore {
             .await
             .map_err(store_err)?;
             let Some(last_seq) = parent else {
-                rollback(tx).await;
                 return Err(StoreError::NotFound);
             };
             if origin.cut < 0 || last_seq < origin.cut {
-                rollback(tx).await;
                 return Err(StoreError::corrupt("the cut is beyond the parent's log"));
             }
         }
@@ -377,7 +399,6 @@ impl PgStore {
             .await
             .map_err(store_err)?;
             if top_level.is_none() {
-                rollback(tx).await;
                 return Err(StoreError::corrupt(
                     "a thread is nested under a top-level thread of its owner's",
                 ));
@@ -386,11 +407,11 @@ impl PgStore {
         let hidden = fork.is_some_and(|o| o.kind == ForkKind::Edit);
         let rail_rank = if new.rail_parent.is_some() || hidden {
             // a row the list does not rank: it takes the rank of the first, and burns no key
-            lowest_rank(&mut tx, new.owner.as_str(), None)
+            lowest_rank(tx, new.owner.as_str(), None)
                 .await?
                 .unwrap_or_else(|| "i".to_owned())
         } else {
-            new_rank(&mut tx, new.owner.as_str(), new.id, Place::Top).await?
+            new_rank(tx, new.owner.as_str(), new.id, Place::Top).await?
         };
         // Creation is version 1 whatever the first commit does.
         let inserted = query(
@@ -429,7 +450,6 @@ impl PgStore {
             if is_unique_violation(&e, Some("threads_child"))
                 && let Some(of) = &new.child_of
             {
-                rollback(tx).await;
                 let row = query(concat!(
                     "SELECT ",
                     thread_cols!(),
@@ -465,7 +485,7 @@ impl PgStore {
         .await
         .map_err(store_err)?;
         if let Some(update) = &first.binding {
-            update_binding(&mut tx, new.id, update, first.now).await?;
+            update_binding(tx, new.id, update, first.now).await?;
         }
         let has_outbox = !first.outbox.is_empty();
         if let Some(origin) = fork {
@@ -484,30 +504,28 @@ impl PgStore {
             .map_err(store_err)?
             .rows_affected();
             if i64::try_from(copied).ok() != Some(origin.cut) {
-                rollback(tx).await;
                 return Err(StoreError::corrupt(
                     "the parent's log has a gap before the cut",
                 ));
             }
         }
         // from the cut: the row's `last_seq`, which the `UPDATE` below moves past these events
-        let events = insert_events(&mut tx, new.id, cut, first.events).await?;
+        let events = insert_events(tx, new.id, cut, first.events).await?;
         // the usage ledger, in the transaction of the events (ADR 0065); what a fork copied was
         // counted in its parent, so only the events of its own are folded in
-        usage::fold_events(&mut tx, &new.owner, &events).await?;
+        usage::fold_events(tx, &new.owner, &events).await?;
         // the search index, in the same transaction (ADR 0068): what a fork copied is indexed from the
         // fork's own log (the parent's rows may no longer hold a message it replaced), then the events
         // of its own
         let search_reached = if cut > 0 {
-            search::catch_up_before_commit(&mut tx, new.id, &new.owner, 0, cut).await?
+            search::catch_up_before_commit(tx, new.id, &new.owner, 0, cut).await?
         } else {
             0
         };
-        search::index_events(&mut tx, new.id, &new.owner, &events).await?;
-        insert_outbox(&mut tx, new.id, first.outbox, first.now).await?;
+        search::index_events(tx, new.id, &new.owner, &events).await?;
+        insert_outbox(tx, new.id, first.outbox, first.now).await?;
         let rearmed =
-            insert_watches_and_timers(&mut tx, new.id, &first.watches, first.timers, first.now)
-                .await?;
+            insert_watches_and_timers(tx, new.id, &first.watches, first.timers, first.now).await?;
         let last_seq = events.last().map_or(cut, |e| e.seq);
         let search_through = if search_reached >= cut {
             last_seq
@@ -528,14 +546,9 @@ impl PgStore {
         .await
         .map_err(store_err)?;
         let record = thread_from_row(&row)?;
-        notify_thread(&mut tx, new.id).await?;
-        if has_outbox {
-            notify_outbox(&mut *tx).await?;
-        }
-        if rearmed {
-            notify_inbox(&mut *tx).await?;
-        }
-        tx.commit().await.map_err(store_err)?;
+        // The notify is in the caller's transaction (it is delivered on its commit); the commit
+        // itself is the caller's, which owns the `Tx`.
+        notify_commit(tx, new.id, has_outbox, rearmed).await?;
         Ok(ChildThread::Created {
             thread: record,
             events,
@@ -1382,14 +1395,25 @@ fn job_json(job: &Job) -> Result<serde_json::Value, StoreError> {
     serde_json::to_value(job).map_err(|e| StoreError::corrupt_with("cannot serialise the job", e))
 }
 
-async fn notify_thread(tx: &mut Tx, thread: ThreadId) -> Result<(), StoreError> {
-    query("SELECT pg_notify($1, $2)")
-        .bind(CHANNEL_THREAD)
-        .bind(thread.to_string())
-        .execute(&mut **tx)
-        .await
-        .map(|_| ())
-        .map_err(store_err)
+/// The hints of one commit, in one statement (ANR-1703): the thread, and the outbox and the inbox
+/// when this commit has something new for them. Each is its own channel, so a listener hears each
+/// as its own topic, in the order the rows are given here.
+async fn notify_commit(
+    tx: &mut Tx,
+    thread: ThreadId,
+    outbox: bool,
+    inbox: bool,
+) -> Result<(), StoreError> {
+    let id = thread.to_string();
+    let mut rows: Vec<(&str, &str)> = Vec::with_capacity(3);
+    rows.push((CHANNEL_THREAD, id.as_str()));
+    if outbox {
+        rows.push((CHANNEL_OUTBOX, ""));
+    }
+    if inbox {
+        rows.push((CHANNEL_INBOX, ""));
+    }
+    notify(&mut *tx, &rows).await.map_err(store_err)
 }
 
 /// Finishes the thread's unsent messages (`delegate` and `steer` rows) as `skipped`: those
@@ -1417,20 +1441,14 @@ async fn skip_unsent_rows<'c, E: Into<Executor<'c>>>(
 }
 
 async fn notify_outbox<'c, E: Into<Executor<'c>>>(exec: E) -> Result<(), StoreError> {
-    query("SELECT pg_notify($1, '')")
-        .bind(CHANNEL_OUTBOX)
-        .execute(exec)
+    notify(exec, &[(CHANNEL_OUTBOX, "")])
         .await
-        .map(|_| ())
         .map_err(store_err)
 }
 
 async fn notify_inbox<'c, E: Into<Executor<'c>>>(exec: E) -> Result<(), StoreError> {
-    query("SELECT pg_notify($1, '')")
-        .bind(CHANNEL_INBOX)
-        .execute(exec)
+    notify(exec, &[(CHANNEL_INBOX, "")])
         .await
-        .map(|_| ())
         .map_err(store_err)
 }
 
@@ -1917,13 +1935,7 @@ async fn commit_in(
     if let (Some(lease), Some(outcome)) = (&commit.lease, commit.finishes_outbox.clone()) {
         finish_outbox_row(&mut tx, lease, outcome, commit.now).await?;
     }
-    notify_thread(&mut tx, thread).await?;
-    if has_outbox {
-        notify_outbox(&mut *tx).await?;
-    }
-    if rearmed {
-        notify_inbox(&mut *tx).await?;
-    }
+    notify_commit(&mut tx, thread, has_outbox, rearmed).await?;
     tx.commit().await.map_err(store_err)?;
     Ok(CommitOutcome::Applied {
         thread: record,
@@ -2176,6 +2188,52 @@ impl ThreadStore for PgStore {
             .await
             .map_err(store_err)?;
         Ok(u64::try_from(n).unwrap_or(0))
+    }
+
+    async fn admit_create_thread(
+        &self,
+        limit: u32,
+        new: NewThreadRecord,
+        first: Commit,
+    ) -> Result<Admission, StoreError> {
+        // One transaction: `orch_admit` takes the person's transaction-scoped lock and counts, then
+        // the thread and its first delegation are written under it (ADR 0081, decision 3). The lock
+        // is taken before the thread's row, always, as `admit_commit` takes it.
+        let mut tx = self.begin_commit().await?;
+        let limit = i32::try_from(limit).unwrap_or(i32::MAX);
+        let admission = query("SELECT * FROM orch_admit($1, $2)")
+            .bind(new.owner.as_str())
+            .bind(limit)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(store_err)?;
+        let outcome: String = admission.try_get("outcome").map_err(store_err)?;
+        if outcome.as_str() != "admitted" {
+            let running: i32 = admission.try_get("running").map_err(store_err)?;
+            rollback(tx).await;
+            return Ok(Admission::NoRoom {
+                running: u32::try_from(running).unwrap_or(u32::MAX),
+            });
+        }
+        let created = self
+            .insert_thread_in(&mut tx, new, None, first, false)
+            .await;
+        let created = match created {
+            Ok(created) => created,
+            Err(e) => {
+                rollback(tx).await;
+                return Err(e);
+            }
+        };
+        let ChildThread::Created { thread, events } = created else {
+            rollback(tx).await;
+            return Err(StoreError::corrupt("a thread that is no child exists"));
+        };
+        tx.commit().await.map_err(store_err)?;
+        Ok(Admission::Admitted(CommitOutcome::Applied {
+            thread,
+            events,
+        }))
     }
 
     async fn admit_commit(

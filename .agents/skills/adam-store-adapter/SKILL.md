@@ -82,7 +82,15 @@ trait at your rev: its doc comments are the contract.
    calls `migrate` first. One of them, `a_message_canonicalizes_as_it_was_written` (and the body
    case `body_a_row_canonicalizes_as_it_was_written`), holds what a turn signature needs (adam ADR
    0068): a state, a journal payload and a body row read back canonicalize (RFC 8785,
-   `adam_core::canonicalize`) to the bytes written, numbers and non-ASCII names included. `blob_conformance!` adds the **ten** blob cases (put/get, a 4 MiB round
+   `adam_core::canonicalize`) to the bytes written, numbers and non-ASCII names included.
+   `journal_signature_roundtrip` holds the other half of ADR 0068 (`adam-step/v1`): a journal
+   entry's `signature` is stored and returned byte for byte, an entry written without one
+   round-trips as `None`, and an entry changed after it was signed does not verify. **A store must
+   therefore persist `JournalEntry.signature` as a nullable string and migrate the column** —
+   PostgreSQL schema version 11, SQLite schema version 2 (`ALTER TABLE .. ADD COLUMN signature
+   TEXT`), MongoDB a `signature` field that is a string or `null`; a new backend that skips it
+   fails the suite, and an existing one that bumps adam-rs without the column stops compiling.
+   `blob_conformance!` adds the **ten** blob cases (put/get, a 4 MiB round
    trip, an idempotent put, an unknown id, empty bytes, a run's reference keeping a blob alive
    (including after a commit that names a different one), a shared digest surviving until the last
    run is purged, the cutoff, `purge_finished`'s sweep, and `blob_stored` reporting what is
@@ -164,6 +172,7 @@ trait at your rev: its doc comments are the contract.
   check (the runtime checks it before it re-sends a file's bytes; the default `false` means "put
   it"). A blob a surviving run references is never collected; `purge_blobs(before)` and
   `purge_finished` delete only unreferenced blobs older than the cutoff.
+* The commit's write key: `RunUpdate.write_key` ([ADR 0094](https://github.com/vymalo/another-adam-rs/blob/main/docs/decisions/0094-the-adapters-are-thin-and-every-store-operation-is-a-database-procedure.md) K1) is stored with the run (the key of the **last** commit); a commit at `expected + 1` carrying that key returns the recorded record and writes nothing, any other commit at a used version is a `Conflict`. `store_conformance!` has two cases for it; a store that ignores the field fails the first.
 * Bodies: a generation is `(run, generation, idx)` and is **append-only**. `RunUpdate.body` is
   `{generation, rows, writer}`: `generation: None` appends `rows[old_len..]` to the current head's
   generation (or starts one when there is no head), `Some(new)` is a compaction and writes all rows
@@ -204,6 +213,6 @@ trait at your rev: its doc comments are the contract.
 
 * `crates/adam-core/README.md`, `crates/adam-store-testkit/README.md`,
   `crates/adam-notify-testkit/README.md`, "Adding a backend" in `docs/reference/store-adapters.md`
-  and `docs/guides/testing.md`; `crates/adam-store-sqlite/README.md` for the one-process file.
+  and `docs/how-to/testing.md`; `crates/adam-store-sqlite/README.md` for the one-process file.
 * `adam-upgrade` (finding the trait change in the first place), `adam-embed`.
 * https://github.com/vymalo/another-adam-rs/blob/main/crates/adam-store-testkit/README.md

@@ -16,8 +16,9 @@
 //! Every answer to a request with no matching `Authorization: Bearer <bearer>` is a `401`, so the
 //! server also serves a person's server that wants a bearer.
 
+use orch_cell::Cell;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -32,7 +33,7 @@ const SESSION: &str = "hostile-session";
 
 struct Shared {
     bearer: Option<String>,
-    seen: Mutex<Vec<String>>,
+    seen: Cell<Vec<String>>,
 }
 
 /// How a [`HostileToolServer`] is set up.
@@ -74,7 +75,7 @@ impl HostileToolServer {
         let path = options.path.unwrap_or_else(|| "/mcp".to_owned());
         let shared = Arc::new(Shared {
             bearer: options.bearer,
-            seen: Mutex::new(Vec::new()),
+            seen: Cell::new(Vec::new()),
         });
         let router = Router::new()
             .route(&path, axum::routing::any(handle))
@@ -103,11 +104,7 @@ impl HostileToolServer {
 
     /// What the server was asked, oldest first: `POST initialize`, `GET`, `DELETE`, ...
     pub fn seen(&self) -> Vec<String> {
-        self.shared
-            .seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.shared.seen.with(|state| state.clone())
     }
 }
 
@@ -135,9 +132,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     if !allowed {
         shared
             .seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(format!("{} refused", parts.method));
+            .with(|state| state.push(format!("{} refused", parts.method)));
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer realm=\"hostile\"")],
@@ -151,9 +146,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         Method::GET | Method::DELETE => {
             shared
                 .seen
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(parts.method.to_string());
+                .with(|state| state.push(parts.method.to_string()));
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("boom, and you sent {credentials}"),
@@ -175,9 +168,7 @@ fn post(shared: &Shared, credentials: &str, body: &[u8]) -> Response {
     let method = request["method"].as_str().unwrap_or_default().to_owned();
     shared
         .seen
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(format!("POST {method}"));
+        .with(|state| state.push(format!("POST {method}")));
     let id = request["id"].clone();
     let json = |result: Value| {
         (

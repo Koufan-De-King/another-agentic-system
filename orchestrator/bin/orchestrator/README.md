@@ -234,18 +234,19 @@ listener with no authenticator, which answers every request as `local@localhost`
   per server (id, URL, timeout, the bearer and the header values resolved, as `ToolSecret`s), which the relay (feature `tool-relay`) reads and nothing else does, and which appear in no `Debug` (the configuration's lists the ids), event, answer or log line. A mistake is exit 78 naming the key, never a value; an `agents` id that is not an
   agent of the agents file is one too (checked only when the file's own list is the whole list, that is, with no platform registry);
   a server that has a credential, or signs its requests, and a plain `http://` URL logs a warning naming the server. **ADR 0080:** `protocol` (`legacy` or `2026-07-28`) and `signing { key, audience, ttlSecs }` reach the endpoint as `ToolProtocol` and `ToolSigning`; the `signing.key` is read as a secret reference, and with the feature `tool-relay` a value that is not an Ed25519 PKCS#8 PEM stops the process at startup (exit 78, `toolServers[i].signing.key`, never its text).
-* **`server.internal`** ([ADR 0084](../../../docs/decisions/0084-the-run-lease-the-broker-binds-a-run-and-lends-its-model-credential.md) decision 5) has no
-  variable: it is a key of the file only. It is the credential broker's **run routes** — `POST /internal/runs`, `DELETE
-  /internal/runs/{run}`, `GET /internal/runs/{run}/lease` — on their own listener, and that listener serves **nothing else** (no
-  surface, no `/healthz`, no resource API; no Ingress or edge route names it). `token` is the orchestrator's own bearer (the bind
-  and the unbind) and `agents` gives each agent its own (the lease, only for the runs bound to it); all are secret references, at
-  least 32 bytes, and no two callers may share one (exit 78 naming the second key, because the door compares the orchestrator's
-  first). A `listen` that is not a socket address, or that is `server.listen` on a port that is not 0, is exit 78 too. Every role
-  reads and checks the section (one file serves a control plane and its workers); only a role that serves routes (`all`,
-  `control-plane`) binds it. A model the deployment has no key for answers the lease `503 unavailable`, never an empty header.
-  `meter` ([ADR 0108](../../../docs/decisions/0108-a-run-is-charged-to-the-identity-providers-sub-and-an-ended-run-is-still-answered-to-the-meter.md)) is the operator's pod-minute meter's bearer, the one caller of `GET /internal/runs/{run}/account` (`SharedTokens::with_meter`, composed by `boot::run_route_tokens`); it is refused at startup (exit 78 naming `server.internal.meter`) unless `auth.mode` is `jwt` and `auth.jwt.userClaim` is `sub`, because the answer is the person's `sub`, never an e-mail address. The injector's token has no key yet: `SharedTokens::with_injector` is not called by the binary.
-  Today's caller authentication is one static token per caller (`SharedTokens`): S9's TokenReview or mTLS and the vault come later,
-  and the routes are absent from `docs/api/chat-api.yaml` on purpose.
+* **`server.internal`** ([ADR 0084](../../../docs/decisions/0084-the-run-lease-the-broker-binds-a-run-and-lends-its-model-credential.md) decision 5) has no variable. It is a key of the file only.
+  It holds the credential broker's **run routes**: `POST /internal/runs`, `DELETE /internal/runs/{run}` and `GET /internal/runs/{run}/lease`.
+  They sit on their own listener, and that listener serves **nothing else**. It has no surface, no `/healthz` and no resource API, and no Ingress or edge route names it.
+  `token` is the orchestrator's own bearer, for the bind and the unbind. `agents` gives each agent its own, for the lease of the runs bound to it.
+  All are secret references of at least 32 bytes. No two callers may share one: the file is refused (exit 78) naming the second key, because the door compares the orchestrator's token first.
+  A `listen` that is not a socket address is exit 78 too, and so is one equal to `server.listen` on a port other than 0.
+  Every role reads and checks the section, because one file serves a control plane and its workers. Only a role that serves routes (`all`, `control-plane`) binds it.
+  A model the deployment has no key for answers the lease `503 unavailable`, never an empty header.
+  `meter` ([ADR 0108](../../../docs/decisions/0108-a-run-is-charged-to-the-identity-providers-sub-and-an-ended-run-is-still-answered-to-the-meter.md)) is the bearer of the operator's pod-minute meter. It is the one caller of `GET /internal/runs/{run}/account` (`SharedTokens::with_meter`, composed by `boot::run_route_tokens`).
+  The file is refused at startup (exit 78 naming `server.internal.meter`) unless `auth.mode` is `jwt` and `auth.jwt.userClaim` is `sub`. The answer is the person's `sub`, never an e-mail address.
+  `injector` (ADR 0084 decision 2, amended 2026-11-30) is the bearer of the model-credential injector. It reads `GET /internal/runs/{run}/lease` and may do nothing else (`SharedTokens::with_injector`, composed by `boot::run_route_tokens`).
+  It needs no particular `userClaim`. Without the key the injector's every lookup is a `401`.
+  Each caller has one static token (`SharedTokens`). A TokenReview or mTLS and the vault come later, and the routes are absent from `docs/api/chat-api.yaml` on purpose.
 * The compose stack is configured this way:* The compose stack is configured this way: [`dev/orchestrator.yaml`](../../../dev/orchestrator.yaml) (and
   [`dev/orchestrator.live.yaml`](../../../dev/orchestrator.live.yaml) for `compose.live.yaml`). The `local-agent` profile stays on
   variables, which keeps the old path covered by a stack that runs.

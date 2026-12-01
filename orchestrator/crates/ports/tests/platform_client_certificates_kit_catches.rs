@@ -3,8 +3,8 @@
 //! breaks nothing, passes every case, so a red case is the rule's and not the fake's.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::future::Future;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
@@ -37,9 +37,9 @@ enum Break {
 struct Fake {
     how: Break,
     clock: FixedClock,
-    failing: Mutex<Option<PlatformCredentialsError>>,
-    held: Mutex<Option<PlatformClientCertificate>>,
-    issued: Mutex<u64>,
+    failing: Cell<Option<PlatformCredentialsError>>,
+    held: Cell<Option<PlatformClientCertificate>>,
+    issued: Cell<u64>,
 }
 
 impl Fake {
@@ -47,9 +47,9 @@ impl Fake {
         Fake {
             how,
             clock: FixedClock::new("2026-11-27T12:00:00Z".parse().unwrap()),
-            failing: Mutex::new(None),
-            held: Mutex::new(None),
-            issued: Mutex::new(0),
+            failing: Cell::new(None),
+            held: Cell::new(None),
+            issued: Cell::new(0),
         }
     }
 
@@ -64,47 +64,50 @@ impl Fake {
 
     fn answer(&self) -> Result<PlatformClientCertificate, PlatformCredentialsError> {
         let now = self.clock.now();
-        let failing = *self.failing.lock().unwrap();
-        let mut held = self.held.lock().unwrap();
-        if let Some(cert) = held.as_ref() {
-            let valid = now < cert.not_after();
-            if self.how == Break::ServesALapsedLeaf && failing.is_some() {
-                return Ok(cert.clone());
-            }
-            if valid && failing.is_none() && self.how != Break::ReusesTheSerialAndKey {
-                return Ok(cert.clone());
-            }
-            if valid && failing.is_some() {
-                return Ok(cert.clone());
-            }
-        }
-        let mut issued = self.issued.lock().unwrap();
-        if let Some(error) = failing {
-            if self.how == Break::AnswersALeafOnError {
-                return Ok(self.mint(99, now.checked_add(LIFETIME).unwrap()));
-            }
-            return Err(match (self.how, error) {
-                (Break::ReportsARefusalAsUnavailable, PlatformCredentialsError::Refused) => {
-                    PlatformCredentialsError::Unavailable
+        let failing = self.failing.get();
+        self.held.with(|held| {
+            if let Some(cert) = held.as_ref() {
+                let valid = now < cert.not_after();
+                if self.how == Break::ServesALapsedLeaf && failing.is_some() {
+                    return Ok(cert.clone());
                 }
-                _ => error,
-            });
-        }
-        // A renewal that keeps the serial and the key reissues the first certificate's identity.
-        if self.how == Break::ReusesTheSerialAndKey && held.is_some() {
-            let again = self.mint(1, now.checked_add(LIFETIME).unwrap());
-            *held = Some(again.clone());
-            return Ok(again);
-        }
-        *issued += 1;
-        let not_after = if self.how == Break::AnswersAnExpiredLeaf {
-            now.checked_sub(SignedDuration::from_secs(1)).unwrap()
-        } else {
-            now.checked_add(LIFETIME).unwrap()
-        };
-        let cert = self.mint(*issued, not_after);
-        *held = Some(cert.clone());
-        Ok(cert)
+                if valid && failing.is_none() && self.how != Break::ReusesTheSerialAndKey {
+                    return Ok(cert.clone());
+                }
+                if valid && failing.is_some() {
+                    return Ok(cert.clone());
+                }
+            }
+            self.issued.with(|issued| {
+                if let Some(error) = failing {
+                    if self.how == Break::AnswersALeafOnError {
+                        return Ok(self.mint(99, now.checked_add(LIFETIME).unwrap()));
+                    }
+                    return Err(match (self.how, error) {
+                        (
+                            Break::ReportsARefusalAsUnavailable,
+                            PlatformCredentialsError::Refused,
+                        ) => PlatformCredentialsError::Unavailable,
+                        _ => error,
+                    });
+                }
+                // A renewal that keeps the serial and the key reissues the first certificate's identity.
+                if self.how == Break::ReusesTheSerialAndKey && held.is_some() {
+                    let again = self.mint(1, now.checked_add(LIFETIME).unwrap());
+                    *held = Some(again.clone());
+                    return Ok(again);
+                }
+                *issued += 1;
+                let not_after = if self.how == Break::AnswersAnExpiredLeaf {
+                    now.checked_sub(SignedDuration::from_secs(1)).unwrap()
+                } else {
+                    now.checked_add(LIFETIME).unwrap()
+                };
+                let cert = self.mint(*issued, not_after);
+                *held = Some(cert.clone());
+                Ok(cert)
+            })
+        })
     }
 }
 
@@ -137,7 +140,7 @@ impl kit::PlatformClientCertificatesFixture for Fixture {
     }
 
     fn set_issuer_failing(&self, error: Option<PlatformCredentialsError>) {
-        *self.0.failing.lock().unwrap() = error;
+        self.0.failing.with(|state| *state = error);
     }
 }
 

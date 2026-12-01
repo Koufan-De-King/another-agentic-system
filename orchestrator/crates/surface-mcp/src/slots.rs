@@ -2,8 +2,9 @@
 //! machine route that has no request timeout, so it is bounded here: per process, and per user
 //! so that one token cannot use up the process's share.
 
+use orch_cell::Cell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use orch_core::UserId;
 
@@ -48,7 +49,7 @@ struct Counts {
 pub struct WaitSlots {
     max_total: usize,
     max_per_user: usize,
-    counts: Mutex<Counts>,
+    counts: Cell<Counts>,
 }
 
 /// One open wait: the slot is given back when it is dropped, however the call ends.
@@ -66,55 +67,50 @@ impl WaitSlots {
         Arc::new(WaitSlots {
             max_total: max_total.max(1),
             max_per_user: max_per_user.max(1),
-            counts: Mutex::new(Counts::default()),
+            counts: Cell::new(Counts::default()),
         })
     }
 
     /// Takes a slot for `user`, or says which limit is reached.
     pub fn acquire(self: &Arc<Self>, user: &UserId) -> Result<WaitPermit, Busy> {
-        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
-        if counts.total >= self.max_total {
-            return Err(Busy::Server {
-                limit: self.max_total,
-            });
-        }
-        let mine = counts.per_user.get(user).copied().unwrap_or(0);
-        if mine >= self.max_per_user {
-            return Err(Busy::User {
-                limit: self.max_per_user,
-            });
-        }
-        counts.total += 1;
-        counts.per_user.insert(user.clone(), mine + 1);
-        Ok(WaitPermit {
-            slots: Arc::clone(self),
-            user: user.clone(),
+        self.counts.with(|counts| {
+            if counts.total >= self.max_total {
+                return Err(Busy::Server {
+                    limit: self.max_total,
+                });
+            }
+            let mine = counts.per_user.get(user).copied().unwrap_or(0);
+            if mine >= self.max_per_user {
+                return Err(Busy::User {
+                    limit: self.max_per_user,
+                });
+            }
+            counts.total += 1;
+            counts.per_user.insert(user.clone(), mine + 1);
+            Ok(WaitPermit {
+                slots: Arc::clone(self),
+                user: user.clone(),
+            })
         })
     }
 
     /// The waits open now, for tests and logs.
     pub fn open(&self) -> usize {
-        self.counts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .total
+        self.counts.with(|state| state.total)
     }
 }
 
 impl Drop for WaitPermit {
     fn drop(&mut self) {
-        let mut counts = self
-            .slots
-            .counts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        counts.total = counts.total.saturating_sub(1);
-        if let Some(n) = counts.per_user.get_mut(&self.user) {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                counts.per_user.remove(&self.user);
+        self.slots.counts.with(|counts| {
+            counts.total = counts.total.saturating_sub(1);
+            if let Some(n) = counts.per_user.get_mut(&self.user) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    counts.per_user.remove(&self.user);
+                }
             }
-        }
+        })
     }
 }
 

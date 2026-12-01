@@ -181,9 +181,9 @@ Two Postgres features became this crate's job:
 ## Concurrency
 
 `rusqlite` is synchronous. Every call runs on a blocking thread
-([`tokio::task::spawn_blocking`]) and takes the one connection behind a **semaphore of one**, so the
+([`tokio::task::spawn_blocking`]) and takes the one connection behind a **`tokio::sync::Mutex`** (ADR 0115), so the
 async runtime never waits on the file and the calls of one process serialise instead of racing for
-the write lock. The permit is taken on the runtime *before* the blocking task starts, so a queued
+the write lock. The lock is taken on the runtime *before* the blocking task starts (it is fair: calls go in the order they came), so a queued
 call never occupies a blocking-thread-pool worker while it waits.
 
 Each change is one `BEGIN IMMEDIATE` transaction: the version check, the outbox and inbox fences,

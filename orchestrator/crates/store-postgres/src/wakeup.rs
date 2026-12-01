@@ -18,7 +18,8 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 
 use crate::error::{SqlError, wakeup_err};
-use crate::sql::{DEFAULT_WAIT, PgPool, query};
+use crate::notify::notify;
+use crate::sql::{DEFAULT_WAIT, PgPool};
 
 /// Channel carrying `Topic::Thread`; the payload is the thread id.
 pub(crate) const CHANNEL_THREAD: &str = "orch_thread";
@@ -182,12 +183,8 @@ impl PgWakeup {
 impl Wakeup for PgWakeup {
     async fn notify(&self, topic: Topic) -> Result<(), WakeupError> {
         let (channel, payload) = encode(&topic);
-        query("SELECT pg_notify($1, $2)")
-            .bind(channel)
-            .bind(payload)
-            .execute(&self.shared.pool)
+        notify(&self.shared.pool, &[(channel, payload.as_str())])
             .await
-            .map(|_| ())
             .map_err(wakeup_err)
     }
 
@@ -208,17 +205,16 @@ impl Wakeup for PgWakeup {
     }
 
     async fn publish_live(&self, live: LiveText) -> Result<(), WakeupError> {
-        // The pieces go out one `NOTIFY` after the other, each in its own transaction, so the
-        // listeners hear them in this order.
-        for payload in encode_live(&live)? {
-            query("SELECT pg_notify($1, $2)")
-                .bind(CHANNEL_LIVE)
-                .bind(payload)
-                .execute(&self.shared.pool)
-                .await
-                .map_err(wakeup_err)?;
-        }
-        Ok(())
+        // The pieces of one publish are rows of one statement (ANR-1703): one round trip and one
+        // implicit transaction where there was one each, and the listener still hears them in this
+        // order, because `unnest` yields the rows in array order and the statements of a split
+        // batch run one after the other.
+        let payloads = encode_live(&live)?;
+        let rows: Vec<(&str, &str)> = payloads
+            .iter()
+            .map(|payload| (CHANNEL_LIVE, payload.as_str()))
+            .collect();
+        notify(&self.shared.pool, &rows).await.map_err(wakeup_err)
     }
 
     fn subscribe_live(&self) -> BoxStream<'static, LiveText> {

@@ -8,8 +8,9 @@
 
 mod common;
 
+use orch_cell::Cell;
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use common::{authenticator, check, good_claims, serve_keys, token};
 use orch_auth_jwt::{JwtAuth, JwtConfig};
@@ -17,17 +18,17 @@ use orch_ports::Authenticator;
 use tracing_subscriber::fmt::MakeWriter;
 
 #[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
+struct Capture(Arc<Cell<Vec<u8>>>);
 
 impl Capture {
     fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        String::from_utf8(self.0.with(|state| state.clone())).unwrap()
     }
 }
 
 impl Write for Capture {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0.with(|state| state.extend_from_slice(buf));
         Ok(buf.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {

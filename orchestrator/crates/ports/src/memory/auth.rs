@@ -1,7 +1,8 @@
 //! An authenticator held in memory: bearer tokens a test hands out, and an issuer it can take down.
 
+use orch_cell::Cell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use crate::{AuthError, Authenticator, Credentials, Principal};
 
@@ -19,7 +20,7 @@ struct State {
 /// It is the reference implementation of the `Authenticator` testkit.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryAuth {
-    state: Arc<Mutex<State>>,
+    state: Arc<Cell<State>>,
 }
 
 impl MemoryAuth {
@@ -28,18 +29,15 @@ impl MemoryAuth {
         Self::default()
     }
 
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Accepts `token` as `principal`.
     pub fn allow(&self, token: &str, principal: Principal) {
-        self.state().tokens.insert(token.to_owned(), principal);
+        self.state
+            .with(|state| state.tokens.insert(token.to_owned(), principal));
     }
 
     /// Takes the issuer down (`true`) or brings it back (`false`).
     pub fn set_down(&self, down: bool) {
-        self.state().down = down;
+        self.state.with(|state| state.down = down);
     }
 }
 
@@ -48,19 +46,20 @@ impl Authenticator for MemoryAuth {
         let Some(token) = credentials.bearer else {
             return Err(AuthError::Missing);
         };
-        let state = self.state();
-        if state.down {
-            return Err(AuthError::unavailable("the token issuer cannot be read"));
-        }
-        state
-            .tokens
-            .get(token)
-            .cloned()
-            .ok_or_else(|| AuthError::invalid_bearer("the token is not known"))
+        self.state.with(|state| {
+            if state.down {
+                return Err(AuthError::unavailable("the token issuer cannot be read"));
+            }
+            state
+                .tokens
+                .get(token)
+                .cloned()
+                .ok_or_else(|| AuthError::invalid_bearer("the token is not known"))
+        })
     }
 
     async fn ready(&self) -> Result<(), AuthError> {
-        if self.state().down {
+        if self.state.with(|state| state.down) {
             Err(AuthError::unavailable("the token issuer cannot be read"))
         } else {
             Ok(())

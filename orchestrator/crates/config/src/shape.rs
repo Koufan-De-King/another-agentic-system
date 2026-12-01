@@ -7,7 +7,7 @@
 //! by its instance path and its kind. **`jsonschema`'s own messages quote the instance and are
 //! never used**: the instance may be a secret that was pasted by mistake.
 
-use std::sync::OnceLock;
+use orch_cell::OnceCell;
 
 use jsonschema::Validator;
 use jsonschema::error::{TypeKind, ValidationErrorKind};
@@ -96,10 +96,8 @@ pub fn schema_text() -> String {
 }
 
 fn validator() -> Option<&'static Validator> {
-    static VALIDATOR: OnceLock<Option<Validator>> = OnceLock::new();
-    VALIDATOR
-        .get_or_init(|| jsonschema::validator_for(&schema()).ok())
-        .as_ref()
+    static VALIDATOR: OnceCell<Option<Validator>> = OnceCell::const_new();
+    orch_cell::get_or_init(&VALIDATOR, || jsonschema::validator_for(&schema()).ok()).as_ref()
 }
 
 /// Pass 2: checks `tree` against the schema, listing every shape error, and reads it into the

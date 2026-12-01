@@ -12,6 +12,7 @@ readme = "README.md"
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+orch-cell.workspace = true
 tracing.workspace = true
 
 [lints]

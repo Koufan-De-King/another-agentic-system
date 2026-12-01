@@ -24,6 +24,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
+orch-cell.workspace = true
 orch-artifacts-fs.workspace = true
 orch-ports = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true

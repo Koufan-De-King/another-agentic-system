@@ -157,11 +157,16 @@ const ROUTINES: &[(&str, Option<&str>)] = &[
     ),
 ];
 
-/// The functions (of any kind) and the views of `schema`, sorted.
+/// The functions (of any kind) and the views of `schema`, sorted. A function that belongs to an extension
+/// (`pg_depend` type `e`: `btree_gin`'s operator class support functions, which `CREATE EXTENSION` puts in
+/// the schema the migration ran in, `public` when a test has a database of its own) is the extension's, not
+/// a migration's, so it is not listed.
 async fn routines(conn: &Client, schema: &str) -> Vec<String> {
     query_scalar(
         "SELECT p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' \
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 \
+         AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass \
+                         AND d.objid = p.oid AND d.deptype = 'e') \
          UNION ALL SELECT 'view ' || viewname::text FROM pg_views WHERE schemaname = $1 \
          ORDER BY 1",
     )

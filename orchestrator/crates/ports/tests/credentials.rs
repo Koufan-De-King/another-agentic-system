@@ -5,8 +5,8 @@
 //! documents (a revoked credential, the URL a credential was issued for, a kind with nothing).
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 use jiff::Timestamp;
 use orch_core::{Classify, ErrorClass, UserId};
@@ -331,8 +331,8 @@ struct Kept {
 /// five calls the way the trait documents them.
 struct Stub {
     servers: MemoryUserToolServers,
-    kept: Mutex<HashMap<(UserId, UserToolServerId), Kept>>,
-    pending: Mutex<HashMap<(UserId, UserToolServerId), (OAuthState, String)>>,
+    kept: Cell<HashMap<(UserId, UserToolServerId), Kept>>,
+    pending: Cell<HashMap<(UserId, UserToolServerId), (OAuthState, String)>>,
 }
 
 /// The issuer of the stub's authorization server, which it advertises as taking part in RFC 9207.
@@ -342,8 +342,8 @@ impl Stub {
     fn new(servers: MemoryUserToolServers) -> Self {
         Stub {
             servers,
-            kept: Mutex::default(),
-            pending: Mutex::default(),
+            kept: Cell::default(),
+            pending: Cell::default(),
         }
     }
 
@@ -374,13 +374,15 @@ impl CredentialBroker for Stub {
             return Err(CredentialError::Unknown);
         }
         // the credential is kept with the URL it is issued for
-        self.kept.lock().unwrap().insert(
-            (owner.clone(), server.clone()),
-            Kept {
-                url: definition.url().to_owned(),
-                token: material.clone(),
-            },
-        );
+        self.kept.with(|state| {
+            state.insert(
+                (owner.clone(), server.clone()),
+                Kept {
+                    url: definition.url().to_owned(),
+                    token: material.clone(),
+                },
+            )
+        });
         Ok(CredentialRef::new("cr-1").unwrap())
     }
 
@@ -395,10 +397,12 @@ impl CredentialBroker for Stub {
             return Err(CredentialError::Unknown);
         }
         let state = state(STATE);
-        self.pending.lock().unwrap().insert(
-            (owner.clone(), server.clone()),
-            (state.clone(), definition.url().to_owned()),
-        );
+        self.pending.with(|guard| {
+            guard.insert(
+                (owner.clone(), server.clone()),
+                (state.clone(), definition.url().to_owned()),
+            )
+        });
         Ok(OAuthStart {
             authorize_url: format!(
                 "https://auth.example.com/authorize?redirect_uri={redirect}&state={STATE}"
@@ -419,27 +423,26 @@ impl CredentialBroker for Stub {
     ) -> Result<CredentialRef, CredentialError> {
         let key = (owner.clone(), server.clone());
         // a refused `iss` spends nothing: the flow is looked at, not taken
-        {
-            let pending = self.pending.lock().unwrap();
+        self.pending.with(|pending| {
             let (expected, _) = pending.get(&key).ok_or(CredentialError::Unknown)?;
             if expected != state || iss != Some(ISSUER) {
                 return Err(CredentialError::Unknown);
             }
-        }
+            Ok(())
+        })?;
         // used once
         let (_, url) = self
             .pending
-            .lock()
-            .unwrap()
-            .remove(&key)
-            .ok_or(CredentialError::Unknown)?;
-        self.kept.lock().unwrap().insert(
-            key,
-            Kept {
-                url,
-                token: code.clone(),
-            },
-        );
+            .with(|state| state.remove(&key).ok_or(CredentialError::Unknown))?;
+        self.kept.with(|state| {
+            state.insert(
+                key,
+                Kept {
+                    url,
+                    token: code.clone(),
+                },
+            )
+        });
         Ok(CredentialRef::new("cr-2").unwrap())
     }
 
@@ -452,22 +455,23 @@ impl CredentialBroker for Stub {
         if !definition.auth().needs_credential() {
             return Err(CredentialError::Unknown);
         }
-        let kept = self.kept.lock().unwrap();
-        // revoked, or never given: the person must authorize again
-        let Some(kept) = kept.get(&(owner.clone(), server.clone())) else {
-            return Err(CredentialError::NeedsReauth);
-        };
-        // issued for another URL than the server's now: not lent
-        if kept.url != definition.url() {
-            return Err(CredentialError::NeedsReauth);
-        }
-        match definition.auth() {
-            UserAuth::ApiKey { header } => {
-                CredentialLease::header(header, kept.token.clone(), at(100))
-                    .map_err(|_| CredentialError::NeedsReauth)
+        self.kept.with(|kept| {
+            // revoked, or never given: the person must authorize again
+            let Some(kept) = kept.get(&(owner.clone(), server.clone())) else {
+                return Err(CredentialError::NeedsReauth);
+            };
+            // issued for another URL than the server's now: not lent
+            if kept.url != definition.url() {
+                return Err(CredentialError::NeedsReauth);
             }
-            _ => Ok(CredentialLease::bearer(kept.token.clone(), at(100))),
-        }
+            match definition.auth() {
+                UserAuth::ApiKey { header } => {
+                    CredentialLease::header(header, kept.token.clone(), at(100))
+                        .map_err(|_| CredentialError::NeedsReauth)
+                }
+                _ => Ok(CredentialLease::bearer(kept.token.clone(), at(100))),
+            }
+        })
     }
 
     async fn revoke(
@@ -476,8 +480,8 @@ impl CredentialBroker for Stub {
         server: &UserToolServerId,
     ) -> Result<(), CredentialError> {
         let key = (owner.clone(), server.clone());
-        self.kept.lock().unwrap().remove(&key);
-        self.pending.lock().unwrap().remove(&key);
+        self.kept.with(|state| state.remove(&key));
+        self.pending.with(|state| state.remove(&key));
         Ok(())
     }
 }

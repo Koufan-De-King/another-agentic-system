@@ -17,9 +17,10 @@
 //! by a real S3-compatible server, the other half of the test (`ORCH_TEST_S3_URL`).
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
@@ -80,10 +81,10 @@ pub struct Checksums {
 
 #[derive(Clone)]
 pub struct Stub {
-    objects: Arc<Mutex<HashMap<String, Object>>>,
-    seen: Arc<Mutex<Vec<Seen>>>,
-    mode: Arc<Mutex<Mode>>,
-    checksums: Arc<Mutex<Checksums>>,
+    objects: Arc<Cell<HashMap<String, Object>>>,
+    seen: Arc<Cell<Vec<Seen>>>,
+    mode: Arc<Cell<Mode>>,
+    checksums: Arc<Cell<Checksums>>,
     pub addr: SocketAddr,
 }
 
@@ -94,8 +95,8 @@ impl Stub {
         let stub = Stub {
             objects: Arc::default(),
             seen: Arc::default(),
-            mode: Arc::new(Mutex::new(Mode::Up)),
-            checksums: Arc::new(Mutex::new(Checksums {
+            mode: Arc::new(Cell::new(Mode::Up)),
+            checksums: Arc::new(Cell::new(Checksums {
                 enforce: true,
                 report: true,
             })),
@@ -113,23 +114,23 @@ impl Stub {
     }
 
     pub fn set_mode(&self, mode: Mode) {
-        *self.mode.lock().unwrap() = mode;
+        self.mode.with(|state| *state = mode);
     }
 
     pub fn set_checksums(&self, checksums: Checksums) {
-        *self.checksums.lock().unwrap() = checksums;
+        self.checksums.with(|state| *state = checksums);
     }
 
     pub fn seen(&self) -> Vec<Seen> {
-        self.seen.lock().unwrap().clone()
+        self.seen.with(|state| state.clone())
     }
 
     pub fn object(&self, key: &str) -> Option<Object> {
-        self.objects.lock().unwrap().get(key).cloned()
+        self.objects.with(|state| state.get(key).cloned())
     }
 
     pub fn keys(&self) -> Vec<String> {
-        let mut keys: Vec<_> = self.objects.lock().unwrap().keys().cloned().collect();
+        let mut keys: Vec<_> = self.objects.with(|state| state.keys().cloned().collect());
         keys.sort();
         keys
     }
@@ -145,14 +146,16 @@ impl Stub {
                 )
             })
             .collect();
-        self.objects.lock().unwrap().insert(
-            key.to_owned(),
-            Object {
-                body: Bytes::copy_from_slice(body),
-                headers,
-                modified: http_date_now(),
-            },
-        );
+        self.objects.with(|state| {
+            state.insert(
+                key.to_owned(),
+                Object {
+                    body: Bytes::copy_from_slice(body),
+                    headers,
+                    modified: http_date_now(),
+                },
+            )
+        });
     }
 }
 
@@ -220,28 +223,29 @@ async fn handle(State(stub): State<Stub>, request: Request) -> Response {
         headers: parts.headers.clone(),
     };
     let id = seen.access_key_id.clone();
-    stub.seen.lock().unwrap().push(seen);
+    stub.seen.with(|state| state.push(seen));
 
     let mode = {
-        let mut mode = stub.mode.lock().unwrap();
-        let now = *mode;
-        if let Mode::FailFirst {
-            remaining,
-            status,
-            delay,
-        } = now
-        {
-            *mode = if remaining > 1 {
-                Mode::FailFirst {
-                    remaining: remaining - 1,
-                    status,
-                    delay,
-                }
-            } else {
-                Mode::Up
-            };
-        }
-        now
+        stub.mode.with(|mode| {
+            let now = *mode;
+            if let Mode::FailFirst {
+                remaining,
+                status,
+                delay,
+            } = now
+            {
+                *mode = if remaining > 1 {
+                    Mode::FailFirst {
+                        remaining: remaining - 1,
+                        status,
+                        delay,
+                    }
+                } else {
+                    Mode::Up
+                };
+            }
+            now
+        })
     };
     match mode {
         Mode::Fail(status) => return xml(status, "InternalError"),
@@ -306,7 +310,7 @@ async fn handle(State(stub): State<Stub>, request: Request) -> Response {
             let Some(object) = stub.object(&source) else {
                 return xml(StatusCode::NOT_FOUND, "NoSuchKey");
             };
-            stub.objects.lock().unwrap().insert(key, object);
+            stub.objects.with(|state| state.insert(key, object));
             Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, "application/xml")
@@ -319,7 +323,7 @@ async fn handle(State(stub): State<Stub>, request: Request) -> Response {
         }
         Method::PUT => {
             let body = to_bytes(body, 64 * 1024 * 1024).await.unwrap();
-            let checksums = *stub.checksums.lock().unwrap();
+            let checksums = stub.checksums.get();
             if checksums.enforce
                 && let Some(signed) = parts
                     .headers
@@ -348,14 +352,16 @@ async fn handle(State(stub): State<Stub>, request: Request) -> Response {
                     }
                 })
                 .collect();
-            stub.objects.lock().unwrap().insert(
-                key,
-                Object {
-                    body,
-                    headers,
-                    modified: http_date_now(),
-                },
-            );
+            stub.objects.with(|state| {
+                state.insert(
+                    key,
+                    Object {
+                        body,
+                        headers,
+                        modified: http_date_now(),
+                    },
+                )
+            });
             Response::builder()
                 .status(StatusCode::OK)
                 .header(header::ETAG, "\"d41d8cd98f00b204e9800998ecf8427e\"")
@@ -370,7 +376,7 @@ async fn handle(State(stub): State<Stub>, request: Request) -> Response {
                 .headers
                 .get("x-amz-checksum-mode")
                 .is_some_and(|v| v == "ENABLED");
-            let reports = stub.checksums.lock().unwrap().report;
+            let reports = stub.checksums.with(|state| state.report);
             let range = parts
                 .headers
                 .get(header::RANGE)
@@ -444,7 +450,7 @@ async fn handle(State(stub): State<Stub>, request: Request) -> Response {
             response.body(body).unwrap()
         }
         Method::DELETE => {
-            stub.objects.lock().unwrap().remove(&key);
+            stub.objects.with(|state| state.remove(&key));
             Response::builder()
                 .status(StatusCode::NO_CONTENT)
                 .body(Body::empty())

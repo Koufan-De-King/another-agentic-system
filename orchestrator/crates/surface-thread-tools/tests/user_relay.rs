@@ -16,10 +16,11 @@
 
 mod support;
 
+use orch_cell::Cell;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -101,7 +102,7 @@ struct Mover {
 /// A broker that lends what a test says and counts. Every other call is refused.
 #[derive(Clone)]
 struct SpyBroker {
-    spy: Arc<Mutex<Spy>>,
+    spy: Arc<Cell<Spy>>,
     servers: MemoryUserToolServers,
 }
 
@@ -122,28 +123,27 @@ impl SpyBroker {
         to: Option<&str>,
         times: usize,
     ) {
-        self.spy.lock().unwrap().another_writer = Some(Mover {
-            owner: owner.clone(),
-            id: id.clone(),
-            to: to.map(str::to_owned),
-            times,
+        self.spy.with(|state| {
+            state.another_writer = Some(Mover {
+                owner: owner.clone(),
+                id: id.clone(),
+                to: to.map(str::to_owned),
+                times,
+            })
         });
     }
 
     fn leases(&self) -> usize {
-        self.spy.lock().unwrap().leases.len()
+        self.spy.with(|state| state.leases.len())
     }
 
     fn lent_to(&self) -> Vec<(UserId, UserToolServerId)> {
-        self.spy.lock().unwrap().leases.clone()
+        self.spy.with(|state| state.leases.clone())
     }
 
     fn behave(&self, id: &UserToolServerId, behaviour: Behaviour) {
         self.spy
-            .lock()
-            .unwrap()
-            .behaviour
-            .insert(id.clone(), behaviour);
+            .with(|state| state.behaviour.insert(id.clone(), behaviour));
     }
 }
 
@@ -195,22 +195,23 @@ impl CredentialBroker for SpyBroker {
         server: &UserToolServerId,
     ) -> Result<CredentialLease, CredentialError> {
         let (n, behaviour, another_writer) = {
-            let mut spy = self.spy.lock().unwrap();
-            spy.leases.push((owner.clone(), server.clone()));
-            let n = spy.leases.len();
-            let behaviour = spy
-                .behaviour
-                .get(server)
-                .copied()
-                .unwrap_or(Behaviour::Bearer);
-            let mover = match spy.another_writer.as_mut() {
-                Some(mover) if mover.times > 0 => {
-                    mover.times -= 1;
-                    Some(mover.clone())
-                }
-                _ => None,
-            };
-            (n, behaviour, mover)
+            self.spy.with(|spy| {
+                spy.leases.push((owner.clone(), server.clone()));
+                let n = spy.leases.len();
+                let behaviour = spy
+                    .behaviour
+                    .get(server)
+                    .copied()
+                    .unwrap_or(Behaviour::Bearer);
+                let mover = match spy.another_writer.as_mut() {
+                    Some(mover) if mover.times > 0 => {
+                        mover.times -= 1;
+                        Some(mover.clone())
+                    }
+                    _ => None,
+                };
+                (n, behaviour, mover)
+            })
         };
         if let Some(Mover { owner, id, to, .. }) = another_writer {
             let now = self.servers.get(&owner, &id).await.unwrap().unwrap();
@@ -288,7 +289,7 @@ type Hook = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sy
 #[derive(Clone)]
 struct Upstream {
     inner: MemoryToolServers,
-    before_call: Arc<Mutex<Option<Hook>>>,
+    before_call: Arc<Cell<Option<Hook>>>,
     /// Every request is answered 403 with no challenge.
     forbid: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -323,7 +324,7 @@ impl ToolServerClient for Upstream {
         if self.forbidden() {
             return Err(orch_ports::ToolServerError::Forbidden);
         }
-        let hook = self.before_call.lock().unwrap().take();
+        let hook = self.before_call.with(|state| state.take());
         if let Some(hook) = hook {
             hook().await;
         }
@@ -1613,7 +1614,7 @@ async fn a_401_does_not_overwrite_a_definition_that_changed_since_it_was_read() 
                 .unwrap();
         })
     });
-    *r.upstream.before_call.lock().unwrap() = Some(hook);
+    r.upstream.before_call.with(|state| *state = Some(hook));
     let out = call(&r.client(thread).await, &format!("{id}__echo"), json!({})).await;
     assert!(out.is_error);
     assert_eq!(out.text, NEEDS_SIGN_IN, "the agent is told all the same");

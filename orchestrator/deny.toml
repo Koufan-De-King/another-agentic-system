@@ -35,6 +35,12 @@ ignore = [
   # `humantime`, through `object_store` (the S3 artifact store, ADR 0032): no fixed version exists.
   # Removed when `object_store` drops it.
   "RUSTSEC-2026-0542",
+  # `curve25519-dalek` 5.0.0, through the signing and TLS crates (published 2026-11-29, *verified 2026-11-29* from the
+  # advisory text): a wrong scalar multiplication, only in the AVX-512 backend, which is built only with
+  # `--cfg curve25519_dalek_backend="avx512"` or `target_feature=+avx512ifma,+avx512vl` (`-C target-cpu=native`).
+  # Nothing here sets either: the images and CI build for the generic target. No fixed version exists yet. Removed
+  # when a fixed release is in the lock.
+  "RUSTSEC-2026-0620",
 ]
 
 [bans]

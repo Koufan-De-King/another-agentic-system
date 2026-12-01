@@ -12,10 +12,11 @@
 //! its own process (it captures the logs).
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use orch_api::ApiConfig;
@@ -149,7 +150,7 @@ struct Faulty {
     inner: MemoryUserToolServers,
     corrupt: Arc<AtomicBool>,
     refuse: Arc<AtomicBool>,
-    holds: Arc<Mutex<Vec<(Hold, Pause)>>>,
+    holds: Arc<Cell<Vec<(Hold, Pause)>>>,
     panic_on_insert: Arc<AtomicBool>,
 }
 
@@ -181,18 +182,19 @@ impl Faulty {
     /// Holds the next request that gets to `at`, once.
     fn hold(&self, at: Hold) -> Pause {
         let pause = Pause::default();
-        self.holds.lock().unwrap().push((at, pause.clone()));
+        self.holds.with(|state| state.push((at, pause.clone())));
         pause
     }
 
     /// The hold at `at`, if one is set: says the request is there, and waits to be let go on.
     async fn held(&self, at: Hold) {
         let pause = {
-            let mut holds = self.holds.lock().unwrap();
-            holds
-                .iter()
-                .position(|(hold, _)| *hold == at)
-                .map(|n| holds.remove(n).1)
+            self.holds.with(|holds| {
+                holds
+                    .iter()
+                    .position(|(hold, _)| *hold == at)
+                    .map(|n| holds.remove(n).1)
+            })
         };
         if let Some(pause) = pause {
             let mut waiting = Waiting(&pause, true);
@@ -1766,17 +1768,17 @@ async fn a_store_that_is_down_is_a_503_and_not_an_empty_list() {
 /// What the logs of the thread that runs a test say (a current-thread runtime, so the server's tasks
 /// are on it).
 #[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
+struct Captured(Arc<Cell<Vec<u8>>>);
 
 impl Captured {
     fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        String::from_utf8(self.0.with(|state| state.clone())).unwrap()
     }
 }
 
 impl std::io::Write for Captured {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0.with(|state| state.extend_from_slice(buf));
         Ok(buf.len())
     }
 

@@ -70,6 +70,9 @@ doc() {
     END { flush() }' "$out"
 }
 dhas() { doc "$1" "$2" | grep -Eq -- "$3"; }
+# dlacks <Kind> <name> <regex>: the document has no line that matches.
+# shellcheck disable=SC2329 # only `check` calls it, by name
+dlacks() { ! doc "$1" "$2" | grep -Eq -- "$3"; }
 dlacks() { ! doc "$1" "$2" | grep -Eq -- "$3"; }
 # The orchestrator's config.yaml and agents.yaml from the ConfigMap, to a file.
 config_of() { # config_of <key> <file>
@@ -471,6 +474,13 @@ check "external search: the bearer is still the file of the orchestrator's secre
 check "external search: no search pod, Service, policy or Brave key" lacks 'another-agentic-websearch|brave|searxng'
 doc ExternalSecret another-agentic-orchestrator > "$sec"
 check "external search: the orchestrator's ExternalSecret reads search_mcp_token" sec_all 'secretKey: search-mcp-token$' 'property: search_mcp_token$'
+# The MCP revision of a tool server: left out when unset (an image from before the key refuses it), written when set.
+check "external search: no protocol unless set (the key is left out)" cfg_lacks 'protocol:'
+render --set orchestrator.toolServers.websearch.enabled=true --set orchestrator.toolServers.websearch.url=http://foundya.search.svc:8080/mcp --set-string orchestrator.toolServers.websearch.protocol=2026-07-28 --set orchestrator.toolServers.context7.enabled=true --set-string orchestrator.toolServers.context7.protocol=legacy
+config_of config.yaml "$cfg"
+check "tool server protocol: websearch is 2026-07-28 and context7 is legacy, each on its own entry" sh -c "
+  awk '/id: websearch\$/{w=1} /id: context7\$/{w=0} w&&/protocol: .?2026-07-28.?\$/{n++} END{exit n!=1}' '$cfg' &&
+  awk '/id: context7\$/{c=1} c&&/protocol: legacy\$/{n++} END{exit n!=1}' '$cfg'"
 # The properties and a server's settings are values.
 render -f "$ws_values" --set externalSecrets.properties.searchMcpToken=other_token --set externalSecrets.properties.context7ApiKey=other_c7 --set externalSecrets.properties.braveApiKey=other_brave --set webSearch.provider=brave
 check "the three new AWS properties are values (a rename is a values change)" out_all 'property: other_token$' 'property: other_c7$' 'property: other_brave$'
@@ -569,6 +579,8 @@ refused "the websearch URL together with the search pod (one source of search)" 
 refused "the websearch URL with a credential in it" --set orchestrator.toolServers.websearch.enabled=true --set orchestrator.toolServers.websearch.url=http://user:pw@foundya.search.svc:8080/mcp
 refused "the websearch URL with a query" --set orchestrator.toolServers.websearch.enabled=true --set orchestrator.toolServers.websearch.url=http://foundya.search.svc:8080/mcp?key=x
 refused "the websearch URL that is not http(s)" --set orchestrator.toolServers.websearch.enabled=true --set orchestrator.toolServers.websearch.url=ftp://foundya.search.svc/mcp
+refused_says "protocol must be" "a tool server protocol that is not a revision the orchestrator knows" -f "$ws_values" --set-string orchestrator.toolServers.websearch.protocol=2025-06-18
+refused_says "protocol must be" "a tool server protocol that is not a string" -f "$ws_values" --set orchestrator.toolServers.websearch.protocol=true
 refused "the Context7 tool server with no property for its key" --set orchestrator.toolServers.context7.enabled=true --set externalSecrets.properties.context7ApiKey=
 refused "the Context7 tool server over plain http (the key would travel in clear)" --set orchestrator.toolServers.context7.enabled=true --set orchestrator.toolServers.context7.url=http://mcp.context7.com/mcp
 refused "a Context7 URL with a credential in it" --set orchestrator.toolServers.context7.enabled=true --set orchestrator.toolServers.context7.url=https://user:key@mcp.context7.com/mcp
@@ -2847,21 +2859,58 @@ check "provisioner off by default: nothing of it is in the render" lacks 'provis
 check "values.yaml: orchestrator.provisioner.url is empty by default" sh -c "awk '/^  provisioner:/{p=1} p && /^    url:/{print \$2; exit}' \"$chart/values.yaml\" | grep -qx '\"\"'"
 render -f "$prov_values"
 config_of config.yaml "$cfg"
-check "provisioner on: the url, the kinds, the forms, the credential and the two bounds are the values'" cfg_all '^provisioner:$' '^  url: "https://aap-operator-api.another-agents.svc:443"$' '^  kinds:$' '^    - "factory"$' '^  forms:$' '^  credentials:$' '^    type: openbao-pki$' '^    spiffeId: spiffe://another/orchestrator$' '^  requestTimeoutSecs: 5$' '^  readyTimeoutSecs: 120$'
-check "provisioner on: the form is the platform's own, written as given" cfg_all '^    factory:$' '^      agent:$' '^        kind: folder$' '^      model:$' '^        endpoint: chat-gateway$'
+check "provisioner on: the url, the kinds, the forms, the credential and the two bounds are the values'" cfg_all '^provisioner:$' '^  url: "https://aap-operator-api.another-agents.svc:443"$' '^  kinds:$' '^    - "coder"$' '^  forms:$' '^  credentials:$' '^    type: openbao-pki$' '^    spiffeId: spiffe://another/orchestrator$' '^  requestTimeoutSecs: 5$' '^  readyTimeoutSecs: 120$'
+check "provisioner on: the form is the platform's own, written as given" cfg_all '^    coder:$' '^      agent:$' '^        kind: folder$' '^      model:$' '^        endpoint: chat-gateway$'
 check "provisioner on: every secret key of the configuration is still a reference" test -z "$(plain_secret_in_config)"
-check "provisioner on: the kind's agent has its bearer property in the AWS secret" out_all '^    - secretKey: FACTORY_A2A_TOKEN$' '^        property: factory_a2a_token$'
+check "provisioner on: the kind's agent has its bearer property in the AWS secret" out_all '^    - secretKey: CODER_A2A_TOKEN$' '^        property: coder_a2a_token$'
 refused "a provisioner url that is not https" -f "$prov_values" --set orchestrator.provisioner.url=http://aap-operator-api.another-agents.svc
 refused "a provisioner url with a credential" -f "$prov_values" --set orchestrator.provisioner.url=https://user:pw@aap.example.svc
-refused "a provisioner with kinds and no url" --set 'orchestrator.provisioner.kinds={factory}'
+refused "a provisioner with kinds and no url" --set 'orchestrator.provisioner.kinds={coder}'
 refused "a provisioner kind the orchestrator does not compile" -f "$prov_values" --set 'orchestrator.provisioner.kinds={chat}'
 refused "a provisioner kind with no form" -f "$prov_values" --set-json 'orchestrator.provisioner.forms={}'
-refused "a provisioner form for a kind that is not in kinds" -f "$prov_values" --set-json 'orchestrator.provisioner.forms={"coder":{"image":"x"}}'
-refused "a provisioner kind whose agent the agents file does not name" -f "$prov_values" --set agents[2].id=other
+refused "a provisioner form for a kind that is not in kinds" -f "$prov_values" --set-json 'orchestrator.provisioner.forms={"coder":{"agent":{"kind":"folder"}},"chat":{"image":"x"}}'
+refused "a provisioner kind whose agent the agents file does not name" -f "$prov_values" --set agents[0].id=other
 refused "a provisioner keyed by e-mail (no sub)" -f "$prov_values" --set auth.userClaim=email
 refused "a provisioner credential that is the development adapter" -f "$prov_values" --set orchestrator.provisioner.credentials.type=dev-oidc
 refused "a provisioner credential with no address" -f "$prov_values" --set orchestrator.provisioner.credentials.address=
 refused "a provisioner credential with no PKI role" -f "$prov_values" --set orchestrator.provisioner.credentials.pkiRole=
+# ---- The provisioner's pod identity and CA bundles (ANR-810, ADR 0041 amended 2026-11-29) --------------------------------------
+provid_values="$chart/tests/provisioner-identity.values.yaml"
+render
+check "provisioner identity off by default: no service account object, no serviceAccountName, no projected token, no CA mount" lacks 'kind: ServiceAccount|serviceAccountName|serviceAccountToken|provisioner-token|provisioner-ca-'
+check "provisioner identity off by default: the pod still automounts no API token" has '^      automountServiceAccountToken: false$'
+check "values.yaml: orchestrator.provisioner.caBundles is empty by default" sh -c "awk '/^  provisioner:/{p=1} p && /^    caBundles:/{print \$2; exit}' \"$chart/values.yaml\" | grep -qx '\[\]'"
+render -f "$prov_values"
+config_of config.yaml "$cfg"
+check "provisioner on, no CA: the orchestrator runs as the service account 'orchestrator', never automounting the API token" out_all '^      automountServiceAccountToken: false$' '^      serviceAccountName: "orchestrator"$'
+check "provisioner on, no CA: the ServiceAccount is made, with automount off" out_all '^kind: ServiceAccount$' '^  name: "orchestrator"$' '^automountServiceAccountToken: false$'
+check "provisioner on, no CA: one projected token for the audience 'openbao' at the path the configuration reads" out_all '^        - name: provisioner-token$' '^                  audience: "openbao"$' '^                  expirationSeconds: 3600$' '^                  path: token$' '^              mountPath: /var/run/secrets/provisioner-openbao$'
+check "provisioner on, no CA: serviceAccountTokenFile is the projected token's file" cfg_all '^    serviceAccountTokenFile: /var/run/secrets/provisioner-openbao/token$'
+check "provisioner on, no CA: no CA volume and no caFile" sh -c "! grep -Eq 'provisioner-ca-' '$out' && ! grep -Eq 'caFile|serverCaFile' '$cfg'"
+render --namespace aas-orchestrator -f "$prov_values" -f "$provid_values"
+config_of config.yaml "$cfg"
+check "provisioner identity on: the config names the two CA files and the token file" cfg_all '^    caFile: /etc/orchestrator-ca/openbao/ca.crt$' '^    serverCaFile: /etc/orchestrator-ca/platform/ca.crt$' '^    serviceAccountTokenFile: /var/run/secrets/provisioner-openbao/token$'
+check "provisioner identity on: each CA is mounted at exactly the path the config names (one a ConfigMap, one a Secret)" out_all '^            - name: provisioner-ca-0$' '^              mountPath: "/etc/orchestrator-ca/openbao/ca.crt"$' '^            - name: provisioner-ca-1$' '^              mountPath: "/etc/orchestrator-ca/platform/ca.crt"$' '^            name: "another-ca-bundle"$' '^                - key: "openbao-ca.crt"$|^              - key: "openbao-ca.crt"$' '^            secretName: "platform-listener-ca"$'
+check "provisioner identity on: the CA mounts are read-only subPath files" count '^              subPath: "ca.crt"$' 2
+check "provisioner identity on: every secret key of the configuration is still a reference" test -z "$(plain_secret_in_config)"
+render -f "$prov_values" --set orchestrator.provisioner.serviceAccount.name=aas-orch --set orchestrator.provisioner.serviceAccount.create=false --set orchestrator.provisioner.token.audience=bao --set orchestrator.provisioner.token.expirationSeconds=900
+check "provisioner identity: the name, the audience and the lifetime are settable, and create=false renders no ServiceAccount" sh -c "grep -Eq '^      serviceAccountName: \"aas-orch\"\$' '$out' && grep -Eq '^                  audience: \"bao\"\$' '$out' && grep -Eq '^                  expirationSeconds: 900\$' '$out' && ! grep -Eq '^kind: ServiceAccount\$' '$out'"
+refused_says "no orchestrator.provisioner.caBundles entry mounts a file there" "a caFile with no mount" -f "$prov_values" --set orchestrator.provisioner.credentials.caFile=/etc/orchestrator-ca/openbao/ca.crt
+refused_says "no orchestrator.provisioner.caBundles entry mounts a file there" "a serverCaFile with no mount" -f "$prov_values" --set orchestrator.provisioner.credentials.serverCaFile=/etc/orchestrator-ca/platform/ca.crt
+refused_says "no orchestrator.provisioner.caBundles entry mounts a file there" "a caFile that is not the path of any mount" -f "$prov_values" -f "$provid_values" --set orchestrator.provisioner.credentials.caFile=/etc/other/ca.crt
+refused_says "no orchestrator.provisioner.caBundles entry mounts a file there" "a relative caFile" -f "$prov_values" -f "$provid_values" --set orchestrator.provisioner.credentials.caFile=openbao/ca.crt
+refused_says "which neither credentials.caFile nor credentials.serverCaFile names" "a CA mount nothing reads" -f "$prov_values" -f "$provid_values" --set orchestrator.provisioner.credentials.serverCaFile=
+refused_says "needs exactly one of configMap and secret" "a CA bundle naming both a ConfigMap and a Secret" -f "$prov_values" -f "$provid_values" --set orchestrator.provisioner.caBundles[0].secret=x
+refused_says "needs exactly one of configMap and secret" "a CA bundle naming neither" -f "$prov_values" -f "$provid_values" --set orchestrator.provisioner.caBundles[0].configMap=
+refused_says "path must be an absolute path to a file" "a CA bundle with a relative path" -f "$prov_values" -f "$provid_values" --set orchestrator.provisioner.caBundles[0].path=ca/ca.crt
+refused_says "path must not contain a '.' or '..' part" "a CA bundle path with .." -f "$prov_values" -f "$provid_values" --set orchestrator.provisioner.caBundles[0].path=/etc/orchestrator-ca/../x/ca.crt
+refused_says "which the orchestrator pod mounts for something else" "a CA bundle over the orchestrator's own config" -f "$prov_values" -f "$provid_values" --set orchestrator.provisioner.caBundles[0].path=/etc/orchestrator/ca.crt --set orchestrator.provisioner.credentials.caFile=/etc/orchestrator/ca.crt
+refused_says "twice" "two CA bundles at one path" -f "$prov_values" -f "$provid_values" --set orchestrator.provisioner.caBundles[1].path=/etc/orchestrator-ca/openbao/ca.crt --set orchestrator.provisioner.credentials.serverCaFile=/etc/orchestrator-ca/openbao/ca.crt
+refused_says "caBundles are set" "CA bundles with no provisioner url" -f "$provid_values"
+refused_says "is set by the chart" "a serviceAccountTokenFile of the deployer's" -f "$prov_values" --set orchestrator.provisioner.credentials.serviceAccountTokenFile=/var/run/secrets/kubernetes.io/serviceaccount/token
+refused_says "serviceAccount.name must be a DNS-1123 name" "a service account name that is not a DNS name" -f "$prov_values" --set orchestrator.provisioner.serviceAccount.name=Not_A_Name
+refused_says "token.expirationSeconds must be 600 to 86400" "a projected token that lives 60 seconds" -f "$prov_values" --set orchestrator.provisioner.token.expirationSeconds=60
+refused_says "token.audience must be one word" "an empty token audience" -f "$prov_values" --set orchestrator.provisioner.token.audience=
 # ---- The OpenBao secret store (ANR-709, ADR 0046): `orchestrator.secrets.store`, postgres by default -----------------------------
 openbao_values="$chart/tests/openbao.values.yaml"
 render
@@ -2903,6 +2952,7 @@ refused "openbao values set while the store is postgres (they would be ignored)"
 injector_values="$chart/tests/injector.values.yaml"
 render
 check "injector off by default: no injector object" lacks 'app\.kubernetes\.io/component: injector'
+check "injector off by default: the orchestrator's configuration has no server.internal.injector and no token is mounted" lacks 'internal-injector-token'
 check "injector off by default: no budget read, no ledger route and no x-budget-remaining anywhere" lacks 'x-budget-remaining|budget/v1/remaining|injector-budget|EnvoyExtensionPolicy'
 check "injector off by default: no Authorino, Agent Router or ext-auth object" lacks '^kind: (AuthConfig|Authorino|AIGatewayRoute|AIServiceBackend|SecurityPolicy|EnvoyProxy|ClientTrafficPolicy|Gateway)$'
 check "values.yaml: injector.enabled is false by default" sh -c "awk '/^injector:/{i=1} i && /^  enabled:/{print \$2; exit}' \"$chart/values.yaml\" | grep -qx false"
@@ -3015,6 +3065,12 @@ injector_402_filter() {
 }
 check "injector on: a spent balance is refused with 402 by the Envoy filter on the generated route, and the header removed" injector_402_filter
 check "injector on: the budget's shared secret is an ExternalSecret property, not a value" dhas ExternalSecret another-agentic-injector-budget 'property: injector_budget_token'
+check "injector on: the Authorino instance reads only the AuthConfigs that carry its label" dhas Authorino another-agentic-authorino 'authConfigLabelSelectors: "agentic.vymalo.com/authorino=another-agentic-authorino"'
+check "injector on: the AuthConfig carries that label" dhas AuthConfig another-agentic-injector '^    agentic.vymalo.com/authorino: "another-agentic-authorino"$'
+check "injector on, tokenReview (the default): the account header is x-account-id" dhas AuthConfig another-agentic-injector '^        "x-account-id":$'
+check "injector on, tokenReview (the default): no NetworkPolicy of the injector renders" lacks 'another-agentic-injector-agents' 
+check "injector on: the orchestrator reads the injector's token as server.internal.injector, from a mounted file (without it every lease lookup is a 401)" dhas ConfigMap another-agentic-orchestrator 'injector: \{ file: /run/secrets/orchestrator/internal-injector-token \}'
+check "injector on: the orchestrator's Secret carries that token from the injector's own AWS property, and the pod mounts it" out_all '^    - secretKey: internal-injector-token$' '^              - key: internal-injector-token$' '^                path: internal-injector-token$'
 check "injector on: the balance check adds no second upstream and no directResponse route" count '^kind: HTTPRoute$' 0
 check "injector on: the objects are the golden's, byte for byte" sh -c "sh \"$chart/tests/golden/injector-objects.sh\" < \"$out\" | cmp -s - \"$chart/tests/golden/injector.yaml\""
 check "injector: no GatewayClass is required" fails helm template another-agentic-system "$chart" --namespace another-agentic-system -f "$base" -f "$injector_values" --set injector.gatewayClassName=
@@ -3022,7 +3078,7 @@ check "injector: no upstream is refused" fails helm template another-agentic-sys
 check "injector: no model is refused" fails helm template another-agentic-system "$chart" --namespace another-agentic-system -f "$base" -f "$injector_values" --set injector.model=
 check "injector: a cache longer than the 30 s lease is refused" fails helm template another-agentic-system "$chart" --namespace another-agentic-system -f "$base" -f "$injector_values" --set injector.broker.cacheTtlSecs=60
 check "injector: a token property is required with ExternalSecrets" fails helm template another-agentic-system "$chart" --namespace another-agentic-system -f "$base" -f "$injector_values" --set injector.broker.tokenProperty=
-check "injector: no ledger URL is refused (a model call nobody checked is a call nobody pays for)" fails helm template another-agentic-system "$chart" --namespace another-agentic-system -f "$base" -f "$injector_values" --set injector.budget.url=
+check "injector: no ledger URL is allowed since the bridge (ADR 0101, amended 2026-11-30): the model gateway's limiter is the one check" renders -f "$injector_values" --set injector.budget.url=
 check "injector: a ledger URL with a path, query or credential is refused (the route is appended)" fails helm template another-agentic-system "$chart" --namespace another-agentic-system -f "$base" -f "$injector_values" --set injector.budget.url=https://ledger.example.invalid:8201/other
 check "injector: a ledger URL that is not http or https is refused" fails helm template another-agentic-system "$chart" --namespace another-agentic-system -f "$base" -f "$injector_values" --set injector.budget.url=ledger.example.invalid:8201
 check "injector: a budget token property is required with ExternalSecrets" fails helm template another-agentic-system "$chart" --namespace another-agentic-system -f "$base" -f "$injector_values" --set injector.budget.tokenProperty=
@@ -3032,6 +3088,28 @@ check "injector: a balance cache of 0 or above 30 s is refused (a stale one lets
 check "injector: a broker URL is required without the internal listener" fails helm template another-agentic-system "$chart" --namespace another-agentic-system -f "$base" -f "$injector_values" --set orchestrator.internal.enabled=false
 check "injector: an explicit broker URL needs no internal listener" renders --set injector.enabled=true --set auth.userClaim=sub --set injector.gatewayClassName=eg --set injector.upstream.url=http://model.example.invalid:8080 --set injector.model=injector-model --set injector.broker.url=http://broker.example.invalid:8081 --set injector.broker.tokenProperty=injector_broker_token --set injector.budget.url=http://ledger.example.invalid:8201 --set injector.budget.tokenProperty=injector_budget_token
 check "injector: ExternalSecrets off needs no token property (the deployment creates the Secret)" renders --set injector.enabled=true --set auth.userClaim=sub --set injector.gatewayClassName=eg --set injector.upstream.url=http://model.example.invalid:8080 --set injector.model=injector-model --set injector.broker.url=http://broker.example.invalid:8081 --set injector.broker.tokenProperty= --set injector.budget.url=http://ledger.example.invalid:8201 --set injector.budget.tokenProperty= --set externalSecrets.enabled=false
+# ---- The bridge (ADR 0101, amended 2026-11-30): no budget read, the agents known by NetworkPolicy, a configurable account header ----
+bridge_values="$chart/tests/injector-bridge.values.yaml"
+render -f "$bridge_values"
+check "bridge: no budget lookup, no balance header and no Lua 402 filter anywhere" lacks '^kind: EnvoyExtensionPolicy$|injector-budget|budget/v1/remaining|^        "x-budget-remaining":|"budget-readable"'
+check "bridge: the AuthConfig asks no token (anonymous)" dhas AuthConfig another-agentic-injector '^      anonymous: \{\}$'
+check "bridge: no TokenReview anywhere" lacks '^      kubernetesTokenReview:$' 
+check "bridge: the account header is the configured one" dhas AuthConfig another-agentic-injector '^        "x-injected-account":$'
+check "bridge: x-account-id is not stamped" dlacks AuthConfig another-agentic-injector '^        "x-account-id":$' 
+check "bridge: the NetworkPolicy admits the agents' namespace and pods only, on the listener's container port, to the Gateway's proxy pods" out_all '^  name: another-agentic-injector-agents$' '^  namespace: "envoy-gateway-system"$' '^              kubernetes.io/metadata.name: "agents"$' '^              app.kubernetes.io/part-of: adam$' '^          port: 10080$' '^      gateway.envoyproxy.io/owning-gateway-name: "another-agentic-injector"$'
+check "bridge: the lease lookup is still the broker's run route keyed by X-Run-Id, and adam sends nothing else" dhas AuthConfig another-agentic-injector 'internal/runs/\{request.headers.x-run-id\}/lease'
+check "bridge: the orchestrator's own model calls do not use a projected token" lacks 'model-token|model-injector'
+check "bridge: the orchestrator still reads the injector's token (server.internal.injector)" dhas ConfigMap another-agentic-orchestrator 'injector: \{ file: /run/secrets/orchestrator/internal-injector-token \}'
+check "bridge: the objects are the golden's, byte for byte" sh -c "sh \"$chart/tests/golden/injector-objects.sh\" < \"$out\" | cmp -s - \"$chart/tests/golden/injector-bridge.yaml\""
+refused_says "injector.agentIdentity.anonymous.namespace is required" "the anonymous mode without an agents' namespace (an empty selector admits every pod)" -f "$bridge_values" --set injector.agentIdentity.anonymous.namespace=
+refused_says "injector.agentIdentity.anonymous.namespace is required" "the anonymous mode with an invalid namespace" -f "$bridge_values" --set injector.agentIdentity.anonymous.namespace=Not_A_Name
+refused_says "injector.agentIdentity.anonymous.matchLabels must be a map" "the anonymous mode with pod labels that are a list" -f "$bridge_values" --set-json 'injector.agentIdentity.anonymous.matchLabels=["a"]'
+refused_says "injector.agentIdentity.mode must be tokenReview or anonymous" "an agent identity mode that is neither" -f "$bridge_values" --set injector.agentIdentity.mode=none
+refused_says "injector.accountHeader must be a lower-case HTTP header name" "an account header with upper case" -f "$bridge_values" --set injector.accountHeader=X-Account
+refused_says "injector.accountHeader must not be" "an account header that is Authorization" -f "$bridge_values" --set injector.accountHeader=authorization
+refused_says "injector.envoyNamespace must be a namespace name" "the anonymous mode with a bad Envoy namespace" -f "$bridge_values" --set injector.envoyNamespace=Bad_NS
+check "bridge: a budget URL turns the balance read back on, with the filter and the ledger secret" sh -c "helm template another-agentic-system '$chart' --namespace another-agentic-system -f '$base' -f '$bridge_values' --set injector.budget.url=http://ledger.example.invalid:8201 --set injector.budget.tokenProperty=injector_budget_token | grep -Eq 'kind: EnvoyExtensionPolicy'"
+check "bridge: the TokenReview mode with a bad account header is refused too" fails helm template another-agentic-system "$chart" --namespace another-agentic-system -f "$base" -f "$injector_values" --set injector.accountHeader=Bad_Header
 render
 config_of config.yaml "$cfg"
 

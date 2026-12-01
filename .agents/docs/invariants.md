@@ -16,6 +16,7 @@ Every change is checked against these. A change that needs one of them to give i
 | 5 | The core is pure | `orchestrator/crates/core/Cargo.toml` (no async, no I/O crate) |
 | 6 | Swappable implementations (ADR 0009) | `orchestrator/crates/ports` and its `testkit` feature |
 | 7 | Naming | the prose of `docs/` and this repository |
+| 8 | Only `tokio::sync` (ADR 0115) | `orchestrator/clippy.toml`, `orchestrator/crates/cell` |
 
 ## 1. Protocols only (ADR 0007)
 
@@ -125,3 +126,27 @@ not reuse it here.
 **How to check.** `sh tools/check-private-names.sh` (also in CI) refuses a tracked file that names a private
 repository or its organisation. Read the prose: a new page or a new type says "orchestration layer", "orchestrator",
 "agent" — never "harness".
+
+## 8. Only `tokio::sync` (ADR 0115)
+
+The owner's rule of 2026-11-29: "Ensure no backend uses std's sync:* too. Only tokio", and, asked about statics and
+locks in sync code, "Everything, no exceptions". No `std::sync` lock, `Condvar`, `Barrier`, `Once`, `OnceLock`,
+`LazyLock`, `mpsc` or `PoisonError`, no `parking_lot`, `once_cell::sync` or `lazy_static`, in `orchestrator/` (crates,
+binaries, tests, test kits, build scripts) and in `apps/tauri/src-tauri`. `Arc`, `Weak` and atomics stay. No
+`blocking_lock`, `blocking_read`, `blocking_write`, `blocking_send` or `blocking_recv`.
+
+**How to check.** `orchestrator/clippy.toml` (`disallowed-types`, `disallowed-methods`, `disallowed-macros`) turns each
+of them into a clippy error, and CI runs `cargo clippy --workspace --all-targets -- -D warnings`;
+`apps/tauri/src-tauri/clippy.toml` does the same for the desktop app. Which replacement fits:
+
+| State | Use |
+|---|---|
+| Touched by code with no `await` (a `Drop`, a callback, a getter, a non-async port method, an in-memory fake, a captured log) | `orch_cell::Cell<T>` (`with(\|state\| ...)`, `get`, `set`, `take`); `T` must be `Send + Sync` |
+| Held by async code, or `T` is only `Send` (a database connection, a boxed future) | `tokio::sync::Mutex`, awaited; never held across a call that locks it again |
+| A counter or a flag | an atomic |
+| A `static` computed once | `tokio::sync::OnceCell` and `orch_cell::get_or_init` (the `init` must be idempotent) |
+| A pattern in the pure `core` crate (no tokio there) | `thread_local!`, compiled once per thread |
+| A signal to another thread or task | `tokio::sync::mpsc`, `oneshot`, `watch`, `Notify` |
+
+A `Cell` is never held across an await (`with` takes a closure), and `with` on one cell inside its own closure deadlocks,
+as locking a mutex twice does.

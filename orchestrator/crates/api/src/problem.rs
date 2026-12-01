@@ -919,13 +919,13 @@ mod tests {
 
         // the platform down: a 503 too, with no code and no word of the platform's answer
         let (problem, retry_after) = problem_for(&AppError::Provisioning {
-            kind: "workspace",
+            kind: "coder",
             source: ProvisionError::unavailable("https://platform.internal answered 502"),
         });
         assert_eq!(problem.status, 503);
         assert_eq!(
             problem.detail.as_deref(),
-            Some("your workspace agent could not be made ready")
+            Some("your coder agent could not be made ready")
         );
         assert_eq!(retry_after, Some(5));
 

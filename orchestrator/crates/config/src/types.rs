@@ -193,10 +193,6 @@ pub struct Config {
 pub enum ProvisionedKind {
     /// A coding agent (a task to a pull request).
     Coder,
-    /// A workspace agent.
-    Workspace,
-    /// The App Factory's agent (ANR-885).
-    Factory,
 }
 
 impl ProvisionedKind {
@@ -204,8 +200,6 @@ impl ProvisionedKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             ProvisionedKind::Coder => "coder",
-            ProvisionedKind::Workspace => "workspace",
-            ProvisionedKind::Factory => "factory",
         }
     }
 }
@@ -329,7 +323,7 @@ const fn default_provisioner_ready_secs() -> u64 {
 pub struct Provisioner {
     /// The Platform API's base URL, `http` or `https`, with a host and no user name or password.
     pub url: String,
-    /// The kinds made for each person (`coder`, `workspace`, `factory`), at least one, each once.
+    /// The kinds made for each person (`coder`), at least one, each once.
     /// The shared chat agent is never provisioned.
     #[schemars(length(min = 1, max = 3))]
     pub kinds: Vec<ProvisionedKind>,
@@ -485,7 +479,8 @@ pub struct Server {
 
 /// The internal listener the run routes are served on (ADR 0084 decision 5): its own address, the
 /// orchestrator's bearer token (the bind and the unbind), one token per agent (the lease) and, when
-/// the deployment runs the operator's meter, the meter's (the account, ADR 0108).
+/// the deployment runs the operator's meter, the meter's (the account, ADR 0108) and, when it runs the
+/// injector, the injector's (the lease, ADR 0084).
 /// Every token is a reference; a value is never in the file. Only a process that serves routes
 /// binds it, so a worker that shares the file reads and checks the section and opens nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -509,6 +504,12 @@ pub struct ServerInternal {
     /// bytes, and not the token of another caller. Absent: nobody may ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meter: Option<SecretRef>,
+    /// The token of the model-credential injector (ADR 0084 decision 2, ADR 0101 amended
+    /// 2026-11-30): the one caller besides the orchestrator and the run's own agent that may read
+    /// `GET /internal/runs/{run}/lease`, and it may do nothing else. At least 32 bytes, and not the
+    /// token of another caller. Absent: no injector may ask, and its every lease lookup is a `401`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub injector: Option<SecretRef>,
 }
 
 /// The bounds of a page of a thread's history (`server.history`, ADR 0059): the route

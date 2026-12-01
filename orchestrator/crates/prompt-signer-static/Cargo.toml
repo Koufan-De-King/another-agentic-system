@@ -18,6 +18,7 @@ thiserror.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+orch-cell.workspace = true
 orch-core.workspace = true
 orch-ports = { workspace = true, features = ["testkit"] }
 serde_json.workspace = true

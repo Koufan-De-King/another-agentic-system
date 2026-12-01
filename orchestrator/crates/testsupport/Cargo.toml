@@ -9,6 +9,7 @@ description = "Test-only helpers: an in-process fake A2A agent (a2a-server-lf), 
 readme = "README.md"
 
 [dependencies]
+orch-cell.workspace = true
 orch-core.workspace = true
 orch-ports = { workspace = true, features = ["testkit"] }
 orch-app.workspace = true

@@ -7,9 +7,10 @@
 //! pending authorizations are the in-memory store; time is a clock the test moves.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use orch_app::{
@@ -77,9 +78,9 @@ enum Completes {
 #[derive(Clone, Default)]
 struct Store {
     inner: MemoryUserToolServers,
-    fail_replaces: Arc<Mutex<usize>>,
+    fail_replaces: Arc<Cell<usize>>,
     fail_gets: Arc<AtomicBool>,
-    replaces: Arc<Mutex<usize>>,
+    replaces: Arc<Cell<usize>>,
 }
 
 impl From<NoUserToolServers> for Store {
@@ -120,13 +121,14 @@ impl UserToolServerStore for Store {
         server: &UserToolServer,
         expected: ServerRevision,
     ) -> Result<ServerRevision, UserToolServerStoreError> {
-        *self.replaces.lock().unwrap() += 1;
-        {
-            let mut failing = self.fail_replaces.lock().unwrap();
-            if *failing > 0 {
-                *failing -= 1;
-                return Err(UserToolServerStoreError::unavailable("scripted"));
-            }
+        self.replaces.with(|state| *state += 1);
+        let fails = self.fail_replaces.with(|failing| {
+            let fails = *failing > 0;
+            *failing = failing.saturating_sub(1);
+            fails
+        });
+        if fails {
+            return Err(UserToolServerStoreError::unavailable("scripted"));
         }
         self.inner.replace(owner, server, expected).await
     }
@@ -210,7 +212,7 @@ impl HoldBegin {
 struct Oauth {
     servers: Store,
     clock: FixedClock,
-    brain: Arc<Mutex<Brain>>,
+    brain: Arc<Cell<Brain>>,
     hold: Arc<HoldBegin>,
 }
 
@@ -222,10 +224,6 @@ impl Oauth {
             brain: Arc::default(),
             hold: Arc::default(),
         }
-    }
-
-    fn brain(&self) -> std::sync::MutexGuard<'_, Brain> {
-        self.brain.lock().unwrap()
     }
 }
 
@@ -285,7 +283,8 @@ impl CredentialBroker for Oauth {
         owner: &UserId,
         server: &UserToolServerId,
     ) -> Result<(), CredentialError> {
-        self.brain().revokes.push((owner.clone(), server.clone()));
+        self.brain
+            .with(|state| state.revokes.push((owner.clone(), server.clone())));
         Ok(())
     }
 }
@@ -298,42 +297,43 @@ impl Oauth {
         server: &UserToolServerId,
         redirect: &RedirectUri,
     ) -> Result<OAuthStart, CredentialError> {
-        let mut brain = self.brain();
-        brain
-            .begins
-            .push((owner.clone(), server.clone(), redirect.as_str().to_owned()));
-        match brain.begin_fails {
-            Some(BeginFails::Egress(refusal)) => {
-                return Err(
-                    CredentialError::unavailable("the egress guard refused a URL")
-                        .with_source(refusal),
-                );
+        self.brain.with(|brain| {
+            brain
+                .begins
+                .push((owner.clone(), server.clone(), redirect.as_str().to_owned()));
+            match brain.begin_fails {
+                Some(BeginFails::Egress(refusal)) => {
+                    return Err(
+                        CredentialError::unavailable("the egress guard refused a URL")
+                            .with_source(refusal),
+                    );
+                }
+                Some(BeginFails::Unreachable) => {
+                    return Err(CredentialError::unavailable("the server did not answer")
+                        .with_source(std::io::Error::other("SENTINEL-io-cause")));
+                }
+                Some(BeginFails::NoSuchServer) => return Err(CredentialError::Unknown),
+                None => {}
             }
-            Some(BeginFails::Unreachable) => {
-                return Err(CredentialError::unavailable("the server did not answer")
-                    .with_source(std::io::Error::other("SENTINEL-io-cause")));
-            }
-            Some(BeginFails::NoSuchServer) => return Err(CredentialError::Unknown),
-            None => {}
-        }
-        brain.counter += 1;
-        let state = format!("state-of-flow-{:08}-abcdef", brain.counter);
-        brain.begun.insert(
-            (owner.clone(), server.clone()),
-            (state.clone(), redirect.to_string()),
-        );
-        let issuer = brain.issuer.clone().unwrap_or_else(|| ISSUER.to_owned());
-        Ok(OAuthStart {
-            authorize_url: format!("{issuer}/authorize?state={state}&code_challenge=abc"),
-            state: OAuthState::new(&state).unwrap(),
-            expires_at: self
-                .clock
-                .now()
-                .checked_add(jiff::SignedDuration::from_secs(
-                    i64::try_from(FLOW_SECONDS).unwrap(),
-                ))
-                .unwrap(),
-            issuer,
+            brain.counter += 1;
+            let state = format!("state-of-flow-{:08}-abcdef", brain.counter);
+            brain.begun.insert(
+                (owner.clone(), server.clone()),
+                (state.clone(), redirect.to_string()),
+            );
+            let issuer = brain.issuer.clone().unwrap_or_else(|| ISSUER.to_owned());
+            Ok(OAuthStart {
+                authorize_url: format!("{issuer}/authorize?state={state}&code_challenge=abc"),
+                state: OAuthState::new(&state).unwrap(),
+                expires_at: self
+                    .clock
+                    .now()
+                    .checked_add(jiff::SignedDuration::from_secs(
+                        i64::try_from(FLOW_SECONDS).unwrap(),
+                    ))
+                    .unwrap(),
+                issuer,
+            })
         })
     }
 
@@ -346,24 +346,25 @@ impl Oauth {
         iss: Option<&str>,
     ) -> Result<CredentialRef, CredentialError> {
         let (outcome, meanwhile) = {
-            let mut brain = self.brain();
-            brain.completions.push(Completion {
-                owner: owner.clone(),
-                server: server.clone(),
-                state: state.as_str().to_owned(),
-                code: code.expose().to_owned(),
-                iss: iss.map(str::to_owned),
-            });
-            let is_the_flow = brain
-                .begun
-                .get(&(owner.clone(), server.clone()))
-                .is_some_and(|(pending, _)| pending == state.as_str());
-            let outcome = if is_the_flow {
-                brain.completes
-            } else {
-                Completes::Unknown
-            };
-            (outcome, std::mem::take(&mut brain.meanwhile))
+            self.brain.with(|brain| {
+                brain.completions.push(Completion {
+                    owner: owner.clone(),
+                    server: server.clone(),
+                    state: state.as_str().to_owned(),
+                    code: code.expose().to_owned(),
+                    iss: iss.map(str::to_owned),
+                });
+                let is_the_flow = brain
+                    .begun
+                    .get(&(owner.clone(), server.clone()))
+                    .is_some_and(|(pending, _)| pending == state.as_str());
+                let outcome = if is_the_flow {
+                    brain.completes
+                } else {
+                    Completes::Unknown
+                };
+                (outcome, std::mem::take(&mut brain.meanwhile))
+            })
         };
         match outcome {
             Completes::Unknown => return Err(CredentialError::Unknown),
@@ -425,9 +426,10 @@ impl Oauth {
                 }
             }
         }
-        let mut brain = self.brain();
-        brain.version += 1;
-        Ok(CredentialRef::new(&format!("cred-{server}-v{}", brain.version)).unwrap())
+        self.brain.with(|brain| {
+            brain.version += 1;
+            Ok(CredentialRef::new(&format!("cred-{server}-v{}", brain.version)).unwrap())
+        })
     }
 }
 
@@ -564,13 +566,14 @@ impl Rig {
 
     /// The state of the flow the broker began last for the server.
     fn state_of(&self, who: &Principal, id: &UserToolServerId) -> String {
-        self.broker
-            .brain()
-            .begun
-            .get(&(who.user.clone(), id.clone()))
-            .expect("a flow was begun")
-            .0
-            .clone()
+        self.broker.brain.with(|state| {
+            state
+                .begun
+                .get(&(who.user.clone(), id.clone()))
+                .expect("a flow was begun")
+                .0
+                .clone()
+        })
     }
 
     /// The callback of the flow the server has pending, with a good code.
@@ -584,11 +587,11 @@ impl Rig {
     }
 
     fn completions(&self) -> Vec<Completion> {
-        self.broker.brain().completions.clone()
+        self.broker.brain.with(|state| state.completions.clone())
     }
 
     fn revokes(&self) -> usize {
-        self.broker.brain().revokes.len()
+        self.broker.brain.with(|state| state.revokes.len())
     }
 }
 
@@ -608,7 +611,7 @@ async fn an_authorization_begins_at_the_broker_with_the_configured_redirect_and_
         .unwrap();
 
     assert_eq!(
-        rig.broker.brain().begins,
+        rig.broker.brain.with(|state| state.begins.clone()),
         vec![(alice.user.clone(), id.clone(), REDIRECT.to_owned())],
         "the broker is given the owner, the server and the callback of this deployment"
     );
@@ -682,7 +685,7 @@ async fn two_authorizations_of_one_server_at_once_leave_the_later_one_completabl
     second.unwrap();
 
     assert_eq!(
-        rig.broker.brain().begins.len(),
+        rig.broker.brain.with(|state| state.begins.len()),
         2,
         "both reached the broker"
     );
@@ -784,7 +787,7 @@ async fn authorizing_is_refused_for_what_it_cannot_be_done_for_and_calls_nothing
         .await
         .unwrap();
 
-    let calls = |rig: &Rig| rig.broker.brain().begins.len();
+    let calls = |rig: &Rig| rig.broker.brain.with(|state| state.begins.len());
     // a role without the permission
     let denied = rig
         .app
@@ -858,7 +861,7 @@ async fn authorizing_is_a_404_when_the_feature_is_off_and_a_422_when_nothing_can
         ),
         "{error:?}"
     );
-    assert!(rig.broker.brain().begins.is_empty());
+    assert!(rig.broker.brain.with(|state| state.begins.is_empty()));
 }
 
 #[tokio::test]
@@ -872,7 +875,9 @@ async fn a_refusal_of_the_egress_guard_is_told_as_its_one_public_sentence() {
         EgressRefusal::Denied,
         EgressRefusal::NotAllowed,
     ] {
-        rig.broker.brain().begin_fails = Some(BeginFails::Egress(refusal));
+        rig.broker
+            .brain
+            .with(|state| state.begin_fails = Some(BeginFails::Egress(refusal)));
         let error = rig
             .app
             .authorize_user_tool_server(&alice, id.as_str())
@@ -901,7 +906,9 @@ async fn other_failures_of_the_broker_are_one_sentence_that_names_no_cause() {
     let alice = alice();
     let id = rig.add_oauth(&alice).await;
 
-    rig.broker.brain().begin_fails = Some(BeginFails::Unreachable);
+    rig.broker
+        .brain
+        .with(|state| state.begin_fails = Some(BeginFails::Unreachable));
     let error = rig
         .app
         .authorize_user_tool_server(&alice, id.as_str())
@@ -920,7 +927,9 @@ async fn other_failures_of_the_broker_are_one_sentence_that_names_no_cause() {
     );
 
     // the server was deleted under the request
-    rig.broker.brain().begin_fails = Some(BeginFails::NoSuchServer);
+    rig.broker
+        .brain
+        .with(|state| state.begin_fails = Some(BeginFails::NoSuchServer));
     let error = rig
         .app
         .authorize_user_tool_server(&alice, id.as_str())
@@ -1200,7 +1209,7 @@ async fn what_the_broker_says_decides_the_page_and_the_state_is_spent_every_time
             .authorize_user_tool_server(&alice, id.as_str())
             .await
             .unwrap();
-        rig.broker.brain().completes = completes;
+        rig.broker.brain.with(|state| state.completes = completes);
         let callback = rig.callback(&alice, &id);
         let again = rig.callback(&alice, &id);
         assert_eq!(
@@ -1217,7 +1226,9 @@ async fn what_the_broker_says_decides_the_page_and_the_state_is_spent_every_time
         assert!(stored.server().credential().is_none(), "{completes:?}");
         assert_eq!(rig.revokes(), 0, "{completes:?}: the broker kept nothing");
         // spent: a second try of the same redirect never reaches the broker
-        rig.broker.brain().completes = Completes::Succeeds;
+        rig.broker
+            .brain
+            .with(|state| state.completes = Completes::Succeeds);
         assert_eq!(
             rig.app.finish_user_tool_authorization(again).await,
             AuthorizationOutcome::InvalidLink,
@@ -1281,7 +1292,7 @@ async fn a_rename_or_a_mark_while_the_code_is_exchanged_does_not_lose_the_author
             .authorize_user_tool_server(&alice, id.as_str())
             .await
             .unwrap();
-        rig.broker.brain().meanwhile = meanwhile;
+        rig.broker.brain.with(|state| state.meanwhile = meanwhile);
         assert_eq!(
             rig.app
                 .finish_user_tool_authorization(rig.callback(&alice, &id))
@@ -1316,7 +1327,9 @@ async fn a_server_moved_while_the_code_is_exchanged_gets_no_credential_and_the_g
         .authorize_user_tool_server(&alice, id.as_str())
         .await
         .unwrap();
-    rig.broker.brain().meanwhile = Meanwhile::Move;
+    rig.broker
+        .brain
+        .with(|state| state.meanwhile = Meanwhile::Move);
 
     assert_eq!(
         rig.app
@@ -1333,7 +1346,7 @@ async fn a_server_moved_while_the_code_is_exchanged_gets_no_credential_and_the_g
         "nothing names the grant for the old URL"
     );
     assert_eq!(
-        rig.broker.brain().revokes,
+        rig.broker.brain.with(|state| state.revokes.clone()),
         vec![(alice.user.clone(), id.clone())],
         "the grant that fits no definition was revoked"
     );
@@ -1348,7 +1361,9 @@ async fn a_server_deleted_while_the_code_is_exchanged_has_its_grant_revoked() {
         .authorize_user_tool_server(&alice, id.as_str())
         .await
         .unwrap();
-    rig.broker.brain().meanwhile = Meanwhile::Delete;
+    rig.broker
+        .brain
+        .with(|state| state.meanwhile = Meanwhile::Delete);
     assert_eq!(
         rig.app
             .finish_user_tool_authorization(rig.callback(&alice, &id))
@@ -1368,7 +1383,7 @@ async fn a_definition_that_cannot_be_written_leaves_no_unnamed_grant() {
         .authorize_user_tool_server(&alice, id.as_str())
         .await
         .unwrap();
-    *rig.servers.fail_replaces.lock().unwrap() = 1;
+    rig.servers.fail_replaces.with(|state| *state = 1);
     assert_eq!(
         rig.app
             .finish_user_tool_authorization(rig.callback(&alice, &id))

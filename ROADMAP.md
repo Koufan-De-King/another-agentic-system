@@ -79,8 +79,8 @@ M3 is not in these repositories. A closed ticket is built and proven on mocks, k
 
 ## What is missing, incomplete and long, repository by repository
 
-*Read on 2026-11-28 from each repository's `main`: [`docs/vision.md`](docs/vision.md), [`docs/mvp.md`](docs/mvp.md) and the
-[README features table](README.md#features) for sys; adam's own [`docs/roadmap.md`](https://github.com/vymalo/another-adam-rs/blob/main/docs/roadmap.md);
+*Read on 2026-11-28 from each repository's `main`. The sources: [`docs/vision.md`](docs/vision.md), [`docs/mvp.md`](docs/mvp.md) and the
+[README features table](README.md#features) for sys. For adam: its own [`docs/reference/roadmap.md`](https://github.com/vymalo/another-adam-rs/blob/main/docs/reference/roadmap.md);
 plat's [§59c](https://github.com/vymalo/another-agentic-platform/blob/main/docs/architecture/10-control-plane-and-crds.md#59c-operator-increments-kagent-grade-minimum),
 [§60a](https://github.com/vymalo/another-agentic-platform/blob/main/docs/architecture/10-control-plane-and-crds.md#60a-admin-dashboard-v0)
 and its [status log](https://github.com/vymalo/another-agentic-platform/blob/main/.agents/docs/status.md); and img's README and CLAUDE.md. Open issues that day: sys 72, adam 17, plat 7, img 1.
@@ -133,7 +133,7 @@ The counts in [Progress](#progress) are from 2026-11-21 and are not recounted he
 
 ### adam: the agent framework and the coder
 
-adam keeps its own roadmap: [`docs/roadmap.md`](https://github.com/vymalo/another-adam-rs/blob/main/docs/roadmap.md) in another-adam-rs, written by its maintainers. This page keeps adam's rows in the tables above and in [R2](#r2-agents-on-the-persons-computer), [R3](#r3-agents-in-the-cloud-safe-for-many-people) and the milestones; the detail of what is missing, incomplete and long is there, not here. Open there on 2026-11-28: 17 issues.
+adam keeps its own roadmap: [`docs/reference/roadmap.md`](https://github.com/vymalo/another-adam-rs/blob/main/docs/reference/roadmap.md) in another-adam-rs, written by its maintainers. This page keeps adam's rows in the tables above and in [R2](#r2-agents-on-the-persons-computer), [R3](#r3-agents-in-the-cloud-safe-for-many-people) and the milestones. The detail of what is missing, incomplete and long is there, not here. Open there on 2026-11-28: 17 issues.
 
 ### plat: the operator and the Platform API
 

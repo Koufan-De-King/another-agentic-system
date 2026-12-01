@@ -188,7 +188,7 @@ pub enum AppError {
     /// answer at all in time. The caller can send the message again.
     #[error("your {kind} agent is not ready after {waited:?}")]
     AgentNotReady {
-        /// The kind of agent (`coder`, `workspace`).
+        /// The kind of agent (`coder`).
         kind: &'static str,
         /// The wait-ready bound that ran out for a flight the caller started; otherwise the time
         /// the caller actually waited, in whole seconds.
@@ -200,7 +200,7 @@ pub enum AppError {
     /// port's error, which holds no token or URL.
     #[error("your {kind} agent could not be made ready")]
     Provisioning {
-        /// The kind of agent (`coder`, `workspace`).
+        /// The kind of agent (`coder`).
         kind: &'static str,
         /// What the provisioner said.
         #[source]

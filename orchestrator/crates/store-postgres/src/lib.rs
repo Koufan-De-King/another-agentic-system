@@ -40,6 +40,7 @@
 mod codec;
 mod error;
 mod memory_notes;
+mod notify;
 mod owner_map;
 mod pending_authorizations;
 mod prompts;

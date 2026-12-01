@@ -22,5 +22,8 @@ url.workspace = true
 webpki-roots.workspace = true
 whoami.workspace = true
 
+[dev-dependencies]
+orch-cell.workspace = true
+
 [lints]
 workspace = true

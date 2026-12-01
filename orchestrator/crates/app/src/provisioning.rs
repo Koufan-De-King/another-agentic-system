@@ -7,7 +7,7 @@
 //! holds it in [`AppConfig`](crate::AppConfig). **Off by default**: a deployment with no
 //! provisioner changes nothing.
 //!
-//! Which messages: the target agent of a thread is `coder` or `workspace` (the kind's
+//! Which messages: the target agent of a thread is `coder` (the kind's
 //! [`prefix`](AgentKind::prefix)) and the deployment provisions that kind. The shared `chat` agent
 //! and every other agent are never provisioned.
 //!
@@ -19,9 +19,10 @@
 //! before the platform is asked, with [`ProvisionError::AccountNotOpaque`]: no agent is made
 //! without an account.
 
+use orch_cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -50,7 +51,7 @@ pub const OUTER_SLACK: Duration = Duration::from_secs(10);
 const CUT_MARGIN: Duration = Duration::from_secs(1);
 
 /// Characters of the owner key: 24 hex digits (96 bits of the person's hash), so that the longest
-/// agent name, `workspace-<owner>`, stays under the platform's 40.
+/// agent name, `coder-<owner>`, stays under the platform's 40.
 const OWNER_HEX_CHARS: usize = 24;
 
 trait ErasedProvisioner: Send + Sync {
@@ -88,7 +89,7 @@ fn whole_seconds(elapsed: Duration) -> Duration {
 }
 
 type Flight = watch::Receiver<Option<Arc<Outcome>>>;
-type Flights = Mutex<HashMap<(AgentOwner, AgentKind), Flight>>;
+type Flights = Cell<HashMap<(AgentOwner, AgentKind), Flight>>;
 
 /// Removes a flight from the map when its task ends, whichever way (a panic included).
 struct FlightEnd {
@@ -98,10 +99,7 @@ struct FlightEnd {
 
 impl Drop for FlightEnd {
     fn drop(&mut self) {
-        self.flights
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.key);
+        self.flights.with(|state| state.remove(&self.key));
     }
 }
 
@@ -178,7 +176,7 @@ impl Provisioning {
     }
 
     /// The kind the deployment provisions for a thread aimed at an agent known by `names` (its id
-    /// and its aliases, ADR 0049), if any: the agent the deployment calls `coder` or `workspace`.
+    /// and its aliases, ADR 0049), if any: the agent the deployment calls `coder`.
     pub fn kind_of<'a>(&self, names: impl IntoIterator<Item = &'a AgentId>) -> Option<AgentKind> {
         names.into_iter().find_map(|name| {
             self.kinds
@@ -295,8 +293,7 @@ impl Provisioning {
         // The account is not part of the key: the owner key is a function of the same user id, so
         // one owner has one account.
         let key = (owner, kind);
-        let (mut flight, task) = {
-            let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut flight, task) = self.flights.with(|flights| {
             let existing = flights.get(&key).cloned();
             match existing {
                 Some(flight) => (flight, None),
@@ -332,7 +329,7 @@ impl Provisioning {
                     (rx, Some(task))
                 }
             }
-        };
+        });
         // the lock is released: a spawn on a runtime that is shutting down drops the task at once,
         // and its `FlightEnd` takes the lock
         let started = task.is_some();

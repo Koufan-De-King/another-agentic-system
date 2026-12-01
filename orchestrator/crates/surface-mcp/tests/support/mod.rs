@@ -2,7 +2,8 @@
 //! mounted, and an in-process rmcp client that speaks to it over streamable HTTP.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
-use std::sync::{Arc, Mutex};
+use orch_cell::Cell;
+use std::sync::Arc;
 use std::time::Duration;
 
 use orch_api::ApiConfig;
@@ -315,7 +316,7 @@ pub async fn connect(url: &str, token: &str) -> Client {
 /// A client that keeps the progress notifications it receives, as `(progress, message)`.
 #[derive(Clone, Default)]
 pub struct Progress {
-    seen: Arc<Mutex<Vec<(f64, String)>>>,
+    seen: Arc<Cell<Vec<(f64, String)>>>,
 }
 
 impl ClientHandler for Progress {
@@ -325,15 +326,13 @@ impl ClientHandler for Progress {
         _context: NotificationContext<RoleClient>,
     ) {
         self.seen
-            .lock()
-            .unwrap()
-            .push((params.progress, params.message.unwrap_or_default()));
+            .with(|state| state.push((params.progress, params.message.unwrap_or_default())));
     }
 }
 
 impl Progress {
     pub fn all(&self) -> Vec<(f64, String)> {
-        self.seen.lock().unwrap().clone()
+        self.seen.with(|state| state.clone())
     }
 
     /// The `seq` of each event notification (`#7 ...`), heartbeats left out.

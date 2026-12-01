@@ -411,7 +411,7 @@ async fn wait_for_gets(fake: &FakeAgent, at_least: usize) {
     .expect("the task was not polled");
 }
 
-type Seen = std::sync::Arc<std::sync::Mutex<Vec<AgentEnvelope>>>;
+type Seen = std::sync::Arc<orch_cell::Cell<Vec<AgentEnvelope>>>;
 
 /// Reads a stream on a task of its own, as the dispatcher does, keeping what it says: a stream is
 /// read only as fast as it is asked.
@@ -420,7 +420,7 @@ fn read_on_a_task(mut stream: AgentStream) -> (Seen, tokio::task::JoinHandle<()>
     let into = std::sync::Arc::clone(&seen);
     let handle = tokio::spawn(async move {
         while let Some(item) = stream.next().await {
-            into.lock().unwrap().push(item.unwrap());
+            into.with(|state| state.push(item.unwrap()));
         }
     });
     (seen, handle)
@@ -439,46 +439,48 @@ async fn the_task_is_polled_while_it_runs_and_a_repeat_is_not_passed_on() {
     // the task is read again and again while the round works, and none of it is news
     wait_for_gets(&fake, 3).await;
     {
-        let seen = seen.lock().unwrap();
-        let said: Vec<_> = seen
-            .iter()
-            .filter_map(session_of)
-            .map(|r| r.state)
-            .collect();
-        assert_eq!(
-            said,
-            [SessionState::Working],
-            "the first frame only: {said:?}"
-        );
+        seen.with(|seen| {
+            let said: Vec<_> = seen
+                .iter()
+                .filter_map(session_of)
+                .map(|r| r.state)
+                .collect();
+            assert_eq!(
+                said,
+                [SessionState::Working],
+                "the first frame only: {said:?}"
+            );
+        })
     }
     fake.release_gate();
     tokio::time::timeout(Duration::from_secs(10), reading)
         .await
         .unwrap()
         .unwrap();
-    let seen = seen.lock().unwrap();
-    let said: Vec<SessionState> = seen
-        .iter()
-        .filter_map(session_of)
-        .map(|r| r.state)
-        .collect();
-    // what a poll learned (the session idle, while the agent finishes its answer) is passed on
-    // once, and the read before the end repeats it under the same key
-    assert_eq!(said.first(), Some(&SessionState::Working));
-    assert!(
-        said[1..].iter().all(|s| *s == SessionState::Idle),
-        "{said:?}"
-    );
-    let idle_keys: Vec<_> = seen
-        .iter()
-        .filter(|e| session_of(e).is_some_and(|r| r.state == SessionState::Idle))
-        .map(|e| e.key.clone())
-        .collect();
-    assert!(
-        !idle_keys.is_empty() && idle_keys.windows(2).all(|w| w[0] == w[1]),
-        "{idle_keys:?}"
-    );
-    assert!(is_completed(seen.last().unwrap()));
+    seen.with(|seen| {
+        let said: Vec<SessionState> = seen
+            .iter()
+            .filter_map(session_of)
+            .map(|r| r.state)
+            .collect();
+        // what a poll learned (the session idle, while the agent finishes its answer) is passed on
+        // once, and the read before the end repeats it under the same key
+        assert_eq!(said.first(), Some(&SessionState::Working));
+        assert!(
+            said[1..].iter().all(|s| *s == SessionState::Idle),
+            "{said:?}"
+        );
+        let idle_keys: Vec<_> = seen
+            .iter()
+            .filter(|e| session_of(e).is_some_and(|r| r.state == SessionState::Idle))
+            .map(|e| e.key.clone())
+            .collect();
+        assert!(
+            !idle_keys.is_empty() && idle_keys.windows(2).all(|w| w[0] == w[1]),
+            "{idle_keys:?}"
+        );
+        assert!(is_completed(seen.last().unwrap()));
+    })
 }
 
 #[tokio::test]
@@ -492,12 +494,11 @@ async fn a_stream_that_has_events_is_not_polled_but_is_read_once_before_its_end(
         .unwrap();
     let (seen, reading) = read_on_a_task(stream);
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !seen
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| matches!(news(e), Some(SessionNews::Event(SessionEvent::Opened, _))))
-        {
+        while !seen.with(|state| {
+            state
+                .iter()
+                .any(|e| matches!(news(e), Some(SessionNews::Event(SessionEvent::Opened, _))))
+        }) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -515,7 +516,9 @@ async fn a_stream_that_has_events_is_not_polled_but_is_read_once_before_its_end(
         .await
         .unwrap()
         .unwrap();
-    assert!(is_completed(seen.lock().unwrap().last().unwrap()));
+    assert!(is_completed(
+        &seen.with(|state| state.last().unwrap().clone())
+    ));
     assert_eq!(
         fake.rpc_count("get_task"),
         before + 1,
@@ -537,12 +540,7 @@ async fn a_card_withdrawn_while_the_stream_runs_stops_the_poll() {
     fake.set_child_sessions(None);
     tokio::time::sleep(Duration::from_millis(150)).await;
     let settled = fake.rpc_count("get_task");
-    let said_before = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|e| news(e).is_some())
-        .count();
+    let said_before = seen.with(|state| state.iter().filter(|e| news(e).is_some()).count());
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         fake.rpc_count("get_task"),
@@ -554,18 +552,19 @@ async fn a_card_withdrawn_while_the_stream_runs_stops_the_poll() {
         .await
         .unwrap()
         .unwrap();
-    let seen = seen.lock().unwrap();
-    let said_after = seen.iter().filter(|e| news(e).is_some()).count();
-    assert_eq!(
-        said_after, said_before,
-        "nothing is said of sessions once the card withdrew them"
-    );
-    assert_eq!(
-        fake.rpc_count("get_task"),
-        settled,
-        "not even the read before the end"
-    );
-    assert!(is_completed(seen.last().unwrap()));
+    seen.with(|seen| {
+        let said_after = seen.iter().filter(|e| news(e).is_some()).count();
+        assert_eq!(
+            said_after, said_before,
+            "nothing is said of sessions once the card withdrew them"
+        );
+        assert_eq!(
+            fake.rpc_count("get_task"),
+            settled,
+            "not even the read before the end"
+        );
+        assert!(is_completed(seen.last().unwrap()));
+    })
 }
 
 #[tokio::test]
@@ -594,7 +593,9 @@ async fn a_card_that_comes_back_does_not_start_the_poll_again() {
         .await
         .unwrap()
         .unwrap();
-    assert!(is_completed(seen.lock().unwrap().last().unwrap()));
+    assert!(is_completed(
+        &seen.with(|state| state.last().unwrap().clone())
+    ));
 }
 
 #[tokio::test]
@@ -608,12 +609,11 @@ async fn the_read_before_the_end_says_the_listing_again_even_when_a_poll_just_sa
         .unwrap();
     let (seen, reading) = read_on_a_task(stream);
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !seen
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| session_of(e).is_some_and(|r| r.state == SessionState::Idle))
-        {
+        while !seen.with(|guard| {
+            guard
+                .iter()
+                .any(|e| session_of(e).is_some_and(|r| r.state == SessionState::Idle))
+        }) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -623,20 +623,21 @@ async fn the_read_before_the_end_says_the_listing_again_even_when_a_poll_just_sa
         .await
         .unwrap()
         .unwrap();
-    let seen = seen.lock().unwrap();
-    let idle: Vec<usize> = seen
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| session_of(e).is_some_and(|r| r.state == SessionState::Idle))
-        .map(|(i, _)| i)
-        .collect();
-    assert!(
-        idle.len() >= 2,
-        "the poll's and the forced read's: {seen:?}"
-    );
-    let last = *idle.last().unwrap();
-    assert_eq!(seen[idle[0]].key, seen[last].key);
-    assert!(is_completed(&seen[last + 1]), "{seen:?}");
+    seen.with(|seen| {
+        let idle: Vec<usize> = seen
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| session_of(e).is_some_and(|r| r.state == SessionState::Idle))
+            .map(|(i, _)| i)
+            .collect();
+        assert!(
+            idle.len() >= 2,
+            "the poll's and the forced read's: {seen:?}"
+        );
+        let last = *idle.last().unwrap();
+        assert_eq!(seen[idle[0]].key, seen[last].key);
+        assert!(is_completed(&seen[last + 1]), "{seen:?}");
+    })
 }
 
 #[tokio::test]

@@ -6,8 +6,9 @@
 
 mod support;
 
+use orch_cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -406,8 +407,8 @@ impl Trouble {
 #[derive(Clone)]
 struct Flaky {
     inner: MemoryArtifacts,
-    head: Arc<Mutex<Option<Trouble>>>,
-    sign: Arc<Mutex<Option<Trouble>>>,
+    head: Arc<Cell<Option<Trouble>>>,
+    sign: Arc<Cell<Option<Trouble>>>,
 }
 
 impl ArtifactStore for Flaky {
@@ -458,7 +459,7 @@ impl ArtifactStore for Flaky {
         overrides: &ResponseOverrides,
         ttl: Duration,
     ) -> Result<PresignedGet, ArtifactError> {
-        let trouble = *self.sign.lock().unwrap();
+        let trouble = self.sign.get();
         if let Some(trouble) = trouble {
             return Err(trouble.error());
         }
@@ -466,7 +467,7 @@ impl ArtifactStore for Flaky {
     }
 
     async fn head(&self, key: &ArtifactKey) -> Result<Option<ArtifactHead>, ArtifactError> {
-        let trouble = *self.head.lock().unwrap();
+        let trouble = self.head.get();
         match trouble {
             None => self.inner.head(key).await,
             Some(Trouble::NoContentType) => {
@@ -509,20 +510,22 @@ async fn a_store_that_fails_to_say_or_to_sign_is_the_error_it_is_and_only_a_miss
         (Trouble::Unsupported, ErrorClass::Internal),
         (Trouble::NoContentType, ErrorClass::Corrupt),
     ] {
-        *store.head.lock().unwrap() = Some(trouble);
+        store.head.with(|state| *state = Some(trouble));
         let err = app.readable_meta(&file).await.unwrap_err();
         assert_eq!(err.class(), class, "{trouble:?}: {err:?}");
     }
     // a store that can sign says what it holds: one that cannot is a bug of the deployment, not the caller's
-    *store.head.lock().unwrap() = Some(Trouble::Unsupported);
+    store.head.with(|state| *state = Some(Trouble::Unsupported));
     assert!(matches!(
         app.readable_meta(&file).await.unwrap_err(),
         AppError::Internal { .. }
     ));
     // a deployment with no store has no file: the 404 `open_readable` already says
-    *store.head.lock().unwrap() = Some(Trouble::NotConfigured);
+    store
+        .head
+        .with(|state| *state = Some(Trouble::NotConfigured));
     is_not_found(app.readable_meta(&file).await);
-    *store.head.lock().unwrap() = None;
+    store.head.with(|state| *state = None);
 
     // the signing says the same of a store that is not configured, and nothing else changes
     for (trouble, class) in [
@@ -530,16 +533,18 @@ async fn a_store_that_fails_to_say_or_to_sign_is_the_error_it_is_and_only_a_miss
         (Trouble::Unauthenticated, ErrorClass::Unauthenticated),
         (Trouble::Unsupported, ErrorClass::Internal),
     ] {
-        *store.sign.lock().unwrap() = Some(trouble);
+        store.sign.with(|state| *state = Some(trouble));
         let err = app
             .presign_download(&file, &overrides, ttl)
             .await
             .unwrap_err();
         assert_eq!(err.class(), class, "{trouble:?}: {err:?}");
     }
-    *store.sign.lock().unwrap() = Some(Trouble::NotConfigured);
+    store
+        .sign
+        .with(|state| *state = Some(Trouble::NotConfigured));
     is_not_found(app.presign_download(&file, &overrides, ttl).await);
-    *store.sign.lock().unwrap() = None;
+    store.sign.with(|state| *state = None);
     assert!(app.presign_download(&file, &overrides, ttl).await.is_ok());
 }
 

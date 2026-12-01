@@ -61,11 +61,6 @@ impl fmt::Display for AgentOwner {
 pub enum AgentKind {
     /// A coding agent (a task to a pull request).
     Coder,
-    /// A workspace agent.
-    Workspace,
-    /// The App Factory's agent: a repository of the person's own, a schema, a server and a mobile
-    /// client (ANR-885).
-    Factory,
 }
 
 impl AgentKind {
@@ -73,8 +68,6 @@ impl AgentKind {
     pub fn prefix(self) -> &'static str {
         match self {
             AgentKind::Coder => "coder",
-            AgentKind::Workspace => "workspace",
-            AgentKind::Factory => "factory",
         }
     }
 

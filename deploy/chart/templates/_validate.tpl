@@ -102,15 +102,13 @@ render instead of producing a route that forwards the client's own Authorization
 {{- if not (and (kindIs "float64" .Values.injector.broker.cacheTtlSecs) (ge (int .Values.injector.broker.cacheTtlSecs) 1) (le (int .Values.injector.broker.cacheTtlSecs) 30)) -}}
 {{- fail (printf "injector.broker.cacheTtlSecs must be a number between 1 and 30 (the lease is at most 30 s), got %v" .Values.injector.broker.cacheTtlSecs) -}}
 {{- end -}}
-{{- /* The person's balance, read from the ledger at every model call: without the listener's URL nothing would check it,
-and the model call would spend a balance nobody read (ADR 0084 decision 7). */ -}}
+{{- /* The person's balance (ADR 0084 decision 7) is optional since the bridge of ADR 0101 (amended 2026-11-30): with no URL
+nothing reads it and the model gateway's own limiter is the one check. Set, every part of it is validated. */ -}}
 {{- $budget := .Values.injector.budget -}}
 {{- if not (kindIs "string" $budget.url) -}}
 {{- fail (printf "injector.budget.url must be a string, got %v" $budget.url) -}}
 {{- end -}}
-{{- if not $budget.url -}}
-{{- fail "injector.budget.url is required when the injector is on: the ledger's budget listener, whose read answers whether the person may spend" -}}
-{{- end -}}
+{{- if $budget.url -}}
 {{- if not (regexMatch "^https?://[^/@?#\\s]+/?$" $budget.url) -}}
 {{- fail (printf "injector.budget.url must be an http or https URL with a host, no credential, path, query or fragment (the route is appended), got %q" $budget.url) -}}
 {{- end -}}
@@ -119,6 +117,32 @@ and the model call would spend a balance nobody read (ADR 0084 decision 7). */ -
 {{- end -}}
 {{- if not (and (kindIs "float64" $budget.cacheTtlSecs) (ge (int $budget.cacheTtlSecs) 1) (le (int $budget.cacheTtlSecs) 30)) -}}
 {{- fail (printf "injector.budget.cacheTtlSecs must be a number between 1 and 30 (a stale balance lets a person overspend), got %v" $budget.cacheTtlSecs) -}}
+{{- end -}}
+{{- end -}}
+{{- /* The header the account id travels in, upstream only. */ -}}
+{{- $acct := .Values.injector.accountHeader -}}
+{{- if not (and (kindIs "string" $acct) (regexMatch "^[a-z0-9][a-z0-9-]*$" $acct)) -}}
+{{- fail (printf "injector.accountHeader must be a lower-case HTTP header name (letters, digits and -), got %v" $acct) -}}
+{{- end -}}
+{{- if has $acct (list "authorization" "host" "content-type" "content-length" "x-run-id" "x-budget-remaining" "x-forwarded-for") -}}
+{{- fail (printf "injector.accountHeader must not be %q: the injector or the proxy owns that header" $acct) -}}
+{{- end -}}
+{{- /* Who may call the injector. */ -}}
+{{- $mode := toString .Values.injector.agentIdentity.mode -}}
+{{- if not (has $mode (list "tokenReview" "anonymous")) -}}
+{{- fail (printf "injector.agentIdentity.mode must be tokenReview or anonymous, got %q" $mode) -}}
+{{- end -}}
+{{- if eq $mode "anonymous" -}}
+{{- $anon := .Values.injector.agentIdentity.anonymous -}}
+{{- if not (and (kindIs "string" $anon.namespace) (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $anon.namespace)) -}}
+{{- fail "injector.agentIdentity.anonymous.namespace is required with the anonymous mode and is a namespace name: the NetworkPolicy admits the agents' namespace only, and an empty selector would admit every pod" -}}
+{{- end -}}
+{{- if not (kindIs "map" $anon.matchLabels) -}}
+{{- fail "injector.agentIdentity.anonymous.matchLabels must be a map of pod labels" -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" (toString .Values.injector.envoyNamespace)) -}}
+{{- fail "injector.envoyNamespace must be a namespace name: the namespace of the injector Gateway's proxy pods" -}}
+{{- end -}}
 {{- end -}}
 {{- if not (and (kindIs "float64" .Values.injector.authorino.replicas) (ge (int .Values.injector.authorino.replicas) 1)) -}}
 {{- fail (printf "injector.authorino.replicas must be a positive number, got %v" .Values.injector.authorino.replicas) -}}
@@ -158,7 +182,7 @@ and the model call would spend a balance nobody read (ADR 0084 decision 7). */ -
 {{- fail "orchestrator.provisioner.url must be a string (empty: off)" -}}
 {{- end -}}
 {{- if not (kindIs "slice" $prov.kinds) -}}
-{{- fail "orchestrator.provisioner.kinds must be a list of coder, workspace or factory" -}}
+{{- fail "orchestrator.provisioner.kinds must be a list of coder" -}}
 {{- end -}}
 {{- if not (kindIs "map" $prov.forms) -}}
 {{- fail "orchestrator.provisioner.forms must map each kind to its agent form" -}}
@@ -174,14 +198,14 @@ and the model call would spend a balance nobody read (ADR 0084 decision 7). */ -
 {{- fail "orchestrator.provisioner needs auth.userClaim: sub: an agent's account is the person's sub, and a deployment keyed by e-mail has none" -}}
 {{- end -}}
 {{- if not $prov.kinds -}}
-{{- fail "orchestrator.provisioner.kinds is empty: name at least one of coder, workspace, factory" -}}
+{{- fail "orchestrator.provisioner.kinds is empty: name coder" -}}
 {{- end -}}
-{{- $known := list "coder" "workspace" "factory" -}}
+{{- $known := list "coder" -}}
 {{- $seen := list -}}
 {{- range $prov.kinds -}}
 {{- $kind := toString . -}}
 {{- if not (has $kind $known) -}}
-{{- fail (printf "orchestrator.provisioner.kinds has %q, which is not one of coder, workspace, factory" $kind) -}}
+{{- fail (printf "orchestrator.provisioner.kinds has %q, which is not coder" $kind) -}}
 {{- end -}}
 {{- if has $kind $seen -}}
 {{- fail (printf "orchestrator.provisioner.kinds names %q twice: one agent of a kind per person" $kind) -}}
@@ -222,9 +246,90 @@ and the model call would spend a balance nobody read (ADR 0084 decision 7). */ -
 {{- fail (printf "orchestrator.provisioner.credentials.%s is required: the workload certificate has no default" $key) -}}
 {{- end -}}
 {{- end -}}
+{{- /* The pod's identity for OpenBao's Kubernetes auth (ANR-810): the chart owns the token file, so a value of the deployer's would name a
+       file that is not mounted. */ -}}
+{{- if hasKey $cred "serviceAccountTokenFile" -}}
+{{- fail "orchestrator.provisioner.credentials.serviceAccountTokenFile is set by the chart (the projected token it mounts): remove it, and set orchestrator.provisioner.token.audience for the audience" -}}
+{{- end -}}
+{{- $sa := $prov.serviceAccount -}}
+{{- $tok := $prov.token -}}
+{{- if not (and (kindIs "map" $sa) (kindIs "map" $tok)) -}}
+{{- fail "orchestrator.provisioner.serviceAccount and .token must be maps" -}}
+{{- end -}}
+{{- if not (and (kindIs "string" $sa.name) (regexMatch "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$" $sa.name)) -}}
+{{- fail (printf "orchestrator.provisioner.serviceAccount.name must be a DNS-1123 name (lower-case letters, digits, '-' and '.'), got %q" (toString $sa.name)) -}}
+{{- end -}}
+{{- if not (kindIs "bool" $sa.create) -}}
+{{- fail "orchestrator.provisioner.serviceAccount.create must be true or false" -}}
+{{- end -}}
+{{- if not (and (kindIs "string" $tok.audience) (regexMatch "^[^\\s]{1,253}$" $tok.audience)) -}}
+{{- fail (printf "orchestrator.provisioner.token.audience must be one word of 1 to 253 characters (the audience of OpenBao's Kubernetes auth role), got %q" (toString $tok.audience)) -}}
+{{- end -}}
+{{- $exp := int64 $tok.expirationSeconds -}}
+{{- if or (lt $exp 600) (gt $exp 86400) -}}
+{{- fail (printf "orchestrator.provisioner.token.expirationSeconds must be 600 to 86400 (a projected token's bounds), got %v" $tok.expirationSeconds) -}}
+{{- end -}}
+{{- /* CA bundles: each file the configuration names must be mounted, and each mount must be a file the configuration names. */ -}}
+{{- if not (kindIs "slice" $prov.caBundles) -}}
+{{- fail "orchestrator.provisioner.caBundles must be a list of { configMap or secret, key, path }" -}}
+{{- end -}}
+{{- $paths := list -}}
+{{- range $i, $b := $prov.caBundles -}}
+{{- if not (kindIs "map" $b) -}}
+{{- fail (printf "orchestrator.provisioner.caBundles[%d] must be a map of configMap or secret, key and path" $i) -}}
+{{- end -}}
+{{- if not (ne (empty $b.configMap) (empty $b.secret)) -}}
+{{- fail (printf "orchestrator.provisioner.caBundles[%d] needs exactly one of configMap and secret (the name of the object to mount)" $i) -}}
+{{- end -}}
+{{- range $src := list "configMap" "secret" -}}
+{{- $n := index $b $src -}}
+{{- if and $n (not (and (kindIs "string" $n) (regexMatch "^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$" $n))) -}}
+{{- fail (printf "orchestrator.provisioner.caBundles[%d].%s must be a DNS-1123 name, got %q" $i $src (toString $n)) -}}
+{{- end -}}
+{{- end -}}
+{{- if not (and (kindIs "string" $b.key) (regexMatch "^[-._a-zA-Z0-9]{1,253}$" $b.key) (ne $b.key ".") (ne $b.key "..")) -}}
+{{- fail (printf "orchestrator.provisioner.caBundles[%d].key must be a key of the object (letters, digits, '-', '_' and '.'), got %q" $i (toString $b.key)) -}}
+{{- end -}}
+{{- if not (and (kindIs "string" $b.path) (regexMatch "^/([-._a-zA-Z0-9]+/)*[-_a-zA-Z0-9][-._a-zA-Z0-9]*$" $b.path)) -}}
+{{- fail (printf "orchestrator.provisioner.caBundles[%d].path must be an absolute path to a file (no '..', no trailing '/'), got %q" $i (toString $b.path)) -}}
+{{- end -}}
+{{- if or (has "." (splitList "/" $b.path)) (has ".." (splitList "/" $b.path)) -}}
+{{- fail (printf "orchestrator.provisioner.caBundles[%d].path must not contain a '.' or '..' part, got %q" $i $b.path) -}}
+{{- end -}}
+{{- range $taken := list "/etc/orchestrator" "/run/secrets/orchestrator" "/run/secrets/db" "/run/secrets/openbao-ca" "/run/secrets/model-injector" "/var/run/secrets" "/var/lib/orchestrator" "/tmp" -}}
+{{- if or (eq $b.path $taken) (hasPrefix (printf "%s/" $taken) $b.path) -}}
+{{- fail (printf "orchestrator.provisioner.caBundles[%d].path %q is inside %s, which the orchestrator pod mounts for something else: pick another directory (e.g. /etc/orchestrator-ca/)" $i $b.path $taken) -}}
+{{- end -}}
+{{- end -}}
+{{- if has $b.path $paths -}}
+{{- fail (printf "orchestrator.provisioner.caBundles names the path %q twice" $b.path) -}}
+{{- end -}}
+{{- $paths = append $paths $b.path -}}
+{{- end -}}
+{{- $named := list -}}
+{{- range $key := list "caFile" "serverCaFile" -}}
+{{- $f := index $cred $key -}}
+{{- if $f -}}
+{{- if not (kindIs "string" $f) -}}
+{{- fail (printf "orchestrator.provisioner.credentials.%s must be a path" $key) -}}
+{{- end -}}
+{{- if not (has $f $paths) -}}
+{{- fail (printf "orchestrator.provisioner.credentials.%s is %q, but no orchestrator.provisioner.caBundles entry mounts a file there: the pod would have no such file and the orchestrator exits 78 reading it" $key $f) -}}
+{{- end -}}
+{{- $named = append $named $f -}}
+{{- end -}}
+{{- end -}}
+{{- range $paths -}}
+{{- if not (has . $named) -}}
+{{- fail (printf "orchestrator.provisioner.caBundles mounts %q, which neither credentials.caFile nor credentials.serverCaFile names: nothing would read it" .) -}}
+{{- end -}}
+{{- end -}}
 {{- else -}}
 {{- if or $prov.kinds (not (empty $prov.forms)) -}}
 {{- fail "orchestrator.provisioner.url is empty but kinds or forms are set: nothing is provisioned without a platform to ask" -}}
+{{- end -}}
+{{- if $prov.caBundles -}}
+{{- fail "orchestrator.provisioner.url is empty but caBundles are set: nothing reads them without a platform to ask" -}}
 {{- end -}}
 {{- end -}}
 {{- /* Where a person's own credentials are kept (ADR 0046): `postgres` (what `userSecrets` turns on) or `openbao`. With `openbao` the address is https (the token
@@ -995,6 +1100,12 @@ missing identity must fail the render rather than silently serve a link another 
 {{- $secs = float64 $secs -}}
 {{- if or (ne (floor $secs) $secs) (lt $secs 1.0) (gt $secs 600.0) -}}
 {{- fail (printf "%s.timeoutSecs must be a whole number of seconds from 1 to 600 (the orchestrator refuses anything else at startup), got %v" $at $secs) -}}
+{{- end -}}
+{{- end -}}
+{{- /* protocol: the MCP revision the server speaks; empty is omitted, so an image from before the key still starts. */ -}}
+{{- with $t.protocol -}}
+{{- if not (has (toString .) (list "legacy" "2026-07-28")) -}}
+{{- fail (printf "%s.protocol must be \"legacy\" or \"2026-07-28\" (quote it: an unquoted 2026-07-28 is a date in some YAML tools), got %v" $at .) -}}
 {{- end -}}
 {{- end -}}
 {{- /* agents: ids of agents this chart lists. */ -}}

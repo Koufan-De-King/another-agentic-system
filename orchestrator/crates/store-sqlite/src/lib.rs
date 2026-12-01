@@ -52,7 +52,7 @@
 //! # Concurrency
 //!
 //! `rusqlite` is synchronous. Every call runs on a blocking thread
-//! ([`tokio::task::spawn_blocking`]) and takes the one connection behind a semaphore of one, so the
+//! ([`tokio::task::spawn_blocking`]) and takes the one connection behind a `tokio::sync::Mutex` (ADR 0115), so the
 //! async runtime never waits on the file and the calls of one process serialise instead of racing
 //! for the write lock. Each change is one `BEGIN IMMEDIATE` transaction; the version check, the
 //! outbox and inbox fences, the events, the ledger's rows, the index's keys and the fences'
@@ -82,12 +82,12 @@ pub use schema::MIGRATIONS_TABLE;
 pub use wakeup::SqliteWakeup;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use orch_ports::StoreError;
 use rusqlite::Connection;
 use rustix::fs::FlockOperation;
-use tokio::sync::Semaphore;
+use tokio::sync::Mutex;
 
 /// [`ThreadStore`](orch_ports::ThreadStore) on one SQLite file.
 ///
@@ -98,12 +98,11 @@ pub struct SqliteStore {
 }
 
 struct Inner {
-    /// The one connection: one writer, and every reader serialised behind it.
-    conn: Mutex<Connection>,
-    /// One permit: a call waits for the connection here, on the runtime, and then on a blocking
-    /// thread holds it. Taken before the blocking task starts, so no thread pool worker is ever
-    /// waiting for another call to finish.
-    permits: Semaphore,
+    /// The one connection: one writer, and every reader serialised behind it. A call waits for it
+    /// here, on the runtime (the lock is fair, so calls go in the order they came), and then holds
+    /// it on a blocking thread. Taken before the blocking task starts, so no thread pool worker is
+    /// ever waiting for another call to finish.
+    conn: Arc<Mutex<Connection>>,
     path: PathBuf,
     /// The lock file, held open: the operating system drops the lock when this is closed, which is
     /// when the store is.
@@ -149,8 +148,7 @@ impl SqliteStore {
             .map_err(error::store_err)?;
         Ok(Self {
             inner: Arc::new(Inner {
-                conn: Mutex::new(conn),
-                permits: Semaphore::new(1),
+                conn: Arc::new(Mutex::new(conn)),
                 path,
                 _lock: lock,
             }),
@@ -258,29 +256,17 @@ impl SqliteStore {
 
     /// Runs `f` on a blocking thread with the one connection.
     ///
-    /// The permit is taken on the runtime first, so a queued call waits without occupying a
-    /// blocking thread. A panic inside `f` (or in a statement it runs) is a poisoned connection:
-    /// the lock is taken over rather than propagated, because the next statement sees whatever the
-    /// transaction left, and a `BEGIN IMMEDIATE` that never committed is rolled back by SQLite.
+    /// The connection is locked on the runtime first, so a queued call waits without occupying a
+    /// blocking thread. A panic inside `f` (or in a statement it runs) leaves the connection as
+    /// the statement left it, because the next statement sees whatever the transaction left, and a
+    /// `BEGIN IMMEDIATE` that never committed is rolled back by SQLite.
     pub(crate) async fn call<T, F>(&self, f: F) -> Result<T, StoreError>
     where
         F: FnOnce(&mut Connection) -> Result<T, StoreError> + Send + 'static,
         T: Send + 'static,
     {
-        let permit = self
-            .inner
-            .permits
-            .acquire()
-            .await
-            .map_err(|_| StoreError::internal("the store's connection is closed"))?;
-        let inner = Arc::clone(&self.inner);
-        let joined = tokio::task::spawn_blocking(move || {
-            let mut conn = inner.conn.lock().unwrap_or_else(PoisonError::into_inner);
-            f(&mut conn)
-        })
-        .await;
-        // the permit is released here, after the blocking task is done
-        drop(permit);
+        let mut conn = Arc::clone(&self.inner.conn).lock_owned().await;
+        let joined = tokio::task::spawn_blocking(move || f(&mut conn)).await;
         joined.map_err(|e| StoreError::internal(format!("the blocking task failed: {e}")))?
     }
 }

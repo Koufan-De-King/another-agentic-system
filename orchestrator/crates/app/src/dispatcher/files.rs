@@ -20,8 +20,8 @@
 //! for the length of its processing of the row (a worker that dies and is replaced counts again
 //! from nothing, and puts the same keys, which is idempotent).
 
+use orch_cell::Cell;
 use std::collections::HashSet;
-use std::sync::{Mutex, PoisonError};
 
 use bytes::Bytes;
 use futures::StreamExt as _;
@@ -62,7 +62,7 @@ impl Default for FileLimits {
 /// What one delegation has kept so far.
 #[derive(Debug, Default)]
 pub(super) struct Budget {
-    inner: Mutex<Spent>,
+    inner: Cell<Spent>,
 }
 
 #[derive(Debug, Default)]
@@ -74,32 +74,29 @@ struct Spent {
 }
 
 impl Budget {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Spent> {
-        // nothing is awaited under this lock, and a panic leaves plain counters
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Whether `size` more bytes of a content not seen yet fit under `limits`.
     fn admits(&self, limits: &FileLimits, sha256: &[u8; 32], size: u64) -> bool {
-        let spent = self.lock();
-        spent.seen.contains(sha256)
-            || (spent.files < limits.max_files_per_job
-                && spent.bytes.saturating_add(size) <= limits.max_per_job_bytes)
+        self.inner.with(|spent| {
+            spent.seen.contains(sha256)
+                || (spent.files < limits.max_files_per_job
+                    && spent.bytes.saturating_add(size) <= limits.max_per_job_bytes)
+        })
     }
 
     /// Whether the content has been kept by this delegation (its reference may not be in the log
     /// yet: the commit follows the put).
     fn has_kept(&self, sha256: &[u8; 32]) -> bool {
-        self.lock().seen.contains(sha256)
+        self.inner.with(|state| state.seen.contains(sha256))
     }
 
     /// Counts a file that was kept.
     fn spend(&self, sha256: [u8; 32], size: u64) {
-        let mut spent = self.lock();
-        if spent.seen.insert(sha256) {
-            spent.files += 1;
-            spent.bytes = spent.bytes.saturating_add(size);
-        }
+        self.inner.with(|spent| {
+            if spent.seen.insert(sha256) {
+                spent.files += 1;
+                spent.bytes = spent.bytes.saturating_add(size);
+            }
+        })
     }
 }
 

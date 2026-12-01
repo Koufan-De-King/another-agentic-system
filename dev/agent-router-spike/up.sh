@@ -12,8 +12,15 @@
 set -eu
 
 dir=$(cd "$(dirname "$0")" && pwd)
+# UPSTREAM_FILE names another pin file (UPSTREAM.cluster: the versions the cluster runs). BRIDGE=1 builds only what
+# bridge.sh needs: the controllers at those pins, the mock model gateway and the mock broker. The chart's own injector
+# objects come from bridge.sh, and the spike's own Gateway, Authorino and AuthConfig are left out so that they cannot
+# answer the chart's.
 # shellcheck source=dev/agent-router-spike/UPSTREAM
-. "$dir/UPSTREAM"
+# shellcheck source=UPSTREAM
+# shellcheck disable=SC1091
+. "${UPSTREAM_FILE:-$dir/UPSTREAM}"
+bridge="${BRIDGE:-}"
 cluster=agent-router-spike
 ctx=kind-$cluster
 
@@ -43,9 +50,15 @@ fi
 kc() { kubectl --context "$ctx" "$@"; }
 hc() { helm --kube-context "$ctx" "$@"; }
 
-hc upgrade -i eg "$ENVOY_GATEWAY_CHART" --version "$ENVOY_GATEWAY_VERSION" \
-  --namespace envoy-gateway-system --create-namespace \
-  -f "$dir/envoy-gateway-values.yaml" -f "$dir/envoy-gateway-lua.yaml"
+if [ -n "$bridge" ]; then
+  hc upgrade -i eg "$ENVOY_GATEWAY_CHART" --version "$ENVOY_GATEWAY_VERSION" \
+    --namespace envoy-gateway-system --create-namespace \
+    -f "$dir/envoy-gateway-values.yaml"
+else
+  hc upgrade -i eg "$ENVOY_GATEWAY_CHART" --version "$ENVOY_GATEWAY_VERSION" \
+    --namespace envoy-gateway-system --create-namespace \
+    -f "$dir/envoy-gateway-values.yaml" -f "$dir/envoy-gateway-lua.yaml"
+fi
 kc wait -n envoy-gateway-system deployment/envoy-gateway --for=condition=Available --timeout=5m
 
 hc upgrade -i aieg-crd "$AI_GATEWAY_CRDS_CHART" --version "$AI_GATEWAY_VERSION" \
@@ -62,6 +75,13 @@ hc upgrade -i authorino-operator "$tmp/authorino-operator.tgz" \
   --namespace authorino-operator --create-namespace
 kc wait -n authorino-operator deployment/authorino-operator --for=condition=Available --timeout=5m
 
+if [ -n "$bridge" ]; then
+  kc apply -f "$dir/manifests/10-gateway.yaml" -f "$dir/manifests/15-broker.yaml"
+  kc wait -n default pods -l app=spike-gateway --for=condition=Ready --timeout=3m
+  kc wait -n default pods -l app=spike-broker --for=condition=Ready --timeout=3m
+  echo "up.sh: ready for bridge.sh (the controllers at $ENVOY_GATEWAY_VERSION and Authorino operator $AUTHORINO_OPERATOR_VERSION)"
+  exit 0
+fi
 kc apply -f "$dir/manifests/"
 kc wait -n default pods -l app=spike-gateway --for=condition=Ready --timeout=3m
 kc wait -n default pods -l app=spike-broker --for=condition=Ready --timeout=3m

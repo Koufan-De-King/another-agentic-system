@@ -31,6 +31,7 @@ tracing.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+orch-cell.workspace = true
 orch-ports = { workspace = true, features = ["testkit"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 

@@ -196,7 +196,7 @@ async fn the_file_is_in_the_store_before_the_event_is_committed() {
     struct Probe {
         inner: MemoryArtifacts,
         store: MemoryStore,
-        artifacts_in_log_at_put: Arc<std::sync::Mutex<Vec<usize>>>,
+        artifacts_in_log_at_put: Arc<orch_cell::Cell<Vec<usize>>>,
     }
     impl ArtifactStore for Probe {
         async fn put(
@@ -210,7 +210,7 @@ async fn the_file_is_in_the_store_before_the_event_is_committed() {
                 .iter()
                 .filter(|e| matches!(e.body, EventBody::Artifact(_)))
                 .count();
-            self.artifacts_in_log_at_put.lock().unwrap().push(seen);
+            self.artifacts_in_log_at_put.with(|state| state.push(seen));
             self.inner.put(key, bytes, meta).await
         }
         async fn get(
@@ -245,7 +245,7 @@ async fn the_file_is_in_the_store_before_the_event_is_committed() {
     .await;
     assert_eq!(artifacts(&events).len(), 1);
     assert_eq!(
-        *probe.artifacts_in_log_at_put.lock().unwrap(),
+        probe.artifacts_in_log_at_put.get(),
         [0],
         "no artifact event was in the log when the put happened"
     );

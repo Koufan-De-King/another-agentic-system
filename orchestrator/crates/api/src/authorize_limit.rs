@@ -24,8 +24,8 @@
 //! Time is `tokio::time::Instant`, so a test with paused time moves it. The counts are in thousandths
 //! of a call and whole milliseconds, never floating point.
 
+use orch_cell::Cell;
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use orch_core::UserId;
@@ -71,7 +71,7 @@ pub struct AuthorizeLimiter {
     capacity: i64,
     /// Milliseconds to give one call back.
     refill_ms: i64,
-    people: Mutex<HashMap<UserId, Bucket>>,
+    people: Cell<HashMap<UserId, Bucket>>,
 }
 
 impl AuthorizeLimiter {
@@ -83,7 +83,7 @@ impl AuthorizeLimiter {
             refill_ms: i64::try_from(limits.refill.as_millis())
                 .unwrap_or(i64::MAX)
                 .max(1),
-            people: Mutex::new(HashMap::new()),
+            people: Cell::new(HashMap::new()),
         }
     }
 
@@ -110,31 +110,32 @@ impl AuthorizeLimiter {
     /// bucket is empty, or when the table of persons is full and `who` has no bucket in it.
     pub fn admit(&self, who: &UserId) -> Result<(), Limited> {
         let now = Instant::now();
-        let mut people = self.people.lock().unwrap_or_else(PoisonError::into_inner);
-        if !people.contains_key(who) && people.len() >= MAX_PEOPLE {
-            // forget the persons who have nothing to remember: their bucket is full again
-            people.retain(|_, bucket| self.refilled(*bucket, now).milli < self.capacity);
-            if people.len() >= MAX_PEOPLE {
+        self.people.with(|people| {
+            if !people.contains_key(who) && people.len() >= MAX_PEOPLE {
+                // forget the persons who have nothing to remember: their bucket is full again
+                people.retain(|_, bucket| self.refilled(*bucket, now).milli < self.capacity);
+                if people.len() >= MAX_PEOPLE {
+                    return Err(Limited {
+                        retry_after_secs: self.wait(0),
+                    });
+                }
+            }
+            let bucket = people.entry(who.clone()).or_insert(Bucket {
+                milli: self.capacity,
+                last: now,
+            });
+            let mut current = self.refilled(*bucket, now);
+            if current.milli < MILLI {
+                let wait = self.wait(current.milli);
+                *bucket = current;
                 return Err(Limited {
-                    retry_after_secs: self.wait(0),
+                    retry_after_secs: wait,
                 });
             }
-        }
-        let bucket = people.entry(who.clone()).or_insert(Bucket {
-            milli: self.capacity,
-            last: now,
-        });
-        let mut current = self.refilled(*bucket, now);
-        if current.milli < MILLI {
-            let wait = self.wait(current.milli);
+            current.milli -= MILLI;
             *bucket = current;
-            return Err(Limited {
-                retry_after_secs: wait,
-            });
-        }
-        current.milli -= MILLI;
-        *bucket = current;
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Whole seconds until one call is there, at least one.
@@ -148,10 +149,7 @@ impl AuthorizeLimiter {
 
     /// How many persons have a bucket now.
     pub fn people(&self) -> usize {
-        self.people
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        self.people.with(|state| state.len())
     }
 }
 

@@ -109,7 +109,7 @@ pub(crate) struct ChildSessionCounters {
     dropped: [AtomicU64; 6],
     /// The last `Listed` applied for each parent (a hash), so that the same listing, which a poll
     /// repeats, is not read from the store again; bounded.
-    last_listed: std::sync::Mutex<std::collections::HashMap<ThreadId, u64>>,
+    last_listed: orch_cell::Cell<std::collections::HashMap<ThreadId, u64>>,
 }
 
 /// The counter of news about sessions this process did not apply, by why.
@@ -328,22 +328,16 @@ impl<P: Ports> App<P> {
     fn listed_last(&self, parent: ThreadId) -> Option<u64> {
         self.child_session_counters
             .last_listed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&parent)
-            .copied()
+            .with(|state| state.get(&parent).copied())
     }
 
     fn listed_applied(&self, parent: ThreadId, key: u64) {
-        let mut map = self
-            .child_session_counters
-            .last_listed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if map.len() >= MAX_LISTINGS_KEPT {
-            map.clear();
-        }
-        map.insert(parent, key);
+        self.child_session_counters.last_listed.with(|map| {
+            if map.len() >= MAX_LISTINGS_KEPT {
+                map.clear();
+            }
+            map.insert(parent, key);
+        })
     }
 
     /// The parent's three events for `report`, each once: written through the core, whose ledger

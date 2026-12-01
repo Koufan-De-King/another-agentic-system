@@ -19,8 +19,9 @@
 //! forgotten, and when the table is still full a new link is charged to the shared bucket alone, so
 //! a flood of invented tokens cannot grow it.
 
+use orch_cell::Cell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
@@ -140,7 +141,7 @@ struct State {
 #[derive(Debug)]
 pub struct PublicLimiter {
     limits: PublicLimits,
-    state: Mutex<State>,
+    state: Cell<State>,
 }
 
 impl PublicLimiter {
@@ -148,7 +149,7 @@ impl PublicLimiter {
     pub fn new(limits: PublicLimits) -> Arc<PublicLimiter> {
         Arc::new(PublicLimiter {
             limits,
-            state: Mutex::new(State {
+            state: Cell::new(State {
                 total: Bucket::full(limits.total_per_second, Instant::now()),
                 links: HashMap::new(),
                 streams: 0,
@@ -161,36 +162,33 @@ impl PublicLimiter {
         self.limits
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Takes the room of one request for `link`.
     ///
     /// # Errors
     /// [`Limited`] when the bucket of all links, or the link's own, has no token.
     pub fn admit(&self, link: LinkKey) -> Result<(), Limited> {
         let now = Instant::now();
-        let mut state = self.lock();
-        state.total.refill(now);
-        if state.total.milli < MILLI {
-            return Err(Limited {
-                retry_after_secs: state.total.wait(),
-            });
-        }
-        // The link's own bucket, when the table has room for it; when it has not, the request is
-        // charged to the shared bucket alone.
-        if let Some(entry) = self.entry(&mut state, link, now) {
-            entry.bucket.refill(now);
-            if entry.bucket.milli < MILLI {
+        self.state.with(|state| {
+            state.total.refill(now);
+            if state.total.milli < MILLI {
                 return Err(Limited {
-                    retry_after_secs: entry.bucket.wait(),
+                    retry_after_secs: state.total.wait(),
                 });
             }
-            entry.bucket.milli -= MILLI;
-        }
-        state.total.milli -= MILLI;
-        Ok(())
+            // The link's own bucket, when the table has room for it; when it has not, the request is
+            // charged to the shared bucket alone.
+            if let Some(entry) = self.entry(state, link, now) {
+                entry.bucket.refill(now);
+                if entry.bucket.milli < MILLI {
+                    return Err(Limited {
+                        retry_after_secs: entry.bucket.wait(),
+                    });
+                }
+                entry.bucket.milli -= MILLI;
+            }
+            state.total.milli -= MILLI;
+            Ok(())
+        })
     }
 
     /// Charges a request that was answered 404 to the shared bucket: [`FAILURE_EXTRA`] more
@@ -198,14 +196,15 @@ impl PublicLimiter {
     /// capacity, so a scanner stopped for a few seconds is let back in after them.
     pub fn failed(&self) {
         let now = Instant::now();
-        let mut state = self.lock();
-        state.total.refill(now);
-        let floor = -state.total.capacity;
-        state.total.milli = state
-            .total
-            .milli
-            .saturating_sub(i64::from(FAILURE_EXTRA) * MILLI)
-            .max(floor);
+        self.state.with(|state| {
+            state.total.refill(now);
+            let floor = -state.total.capacity;
+            state.total.milli = state
+                .total
+                .milli
+                .saturating_sub(i64::from(FAILURE_EXTRA) * MILLI)
+                .max(floor);
+        })
     }
 
     /// Takes the room of one open stream of `link`; the permit gives it back when it is dropped.
@@ -215,34 +214,35 @@ impl PublicLimiter {
     /// has no room to remember the link by.
     pub fn open_stream(self: &Arc<Self>, link: LinkKey) -> Result<StreamPermit, Limited> {
         let now = Instant::now();
-        let mut state = self.lock();
-        if state.streams >= self.limits.streams_total {
-            return Err(Limited {
-                retry_after_secs: 1,
-            });
-        }
-        let per_link = self.limits.streams_per_link;
-        let Some(entry) = self.entry(&mut state, link, now) else {
-            return Err(Limited {
-                retry_after_secs: 1,
-            });
-        };
-        if entry.streams >= per_link {
-            return Err(Limited {
-                retry_after_secs: 1,
-            });
-        }
-        entry.streams += 1;
-        state.streams += 1;
-        Ok(StreamPermit {
-            limiter: Arc::clone(self),
-            link,
+        self.state.with(|state| {
+            if state.streams >= self.limits.streams_total {
+                return Err(Limited {
+                    retry_after_secs: 1,
+                });
+            }
+            let per_link = self.limits.streams_per_link;
+            let Some(entry) = self.entry(state, link, now) else {
+                return Err(Limited {
+                    retry_after_secs: 1,
+                });
+            };
+            if entry.streams >= per_link {
+                return Err(Limited {
+                    retry_after_secs: 1,
+                });
+            }
+            entry.streams += 1;
+            state.streams += 1;
+            Ok(StreamPermit {
+                limiter: Arc::clone(self),
+                link,
+            })
         })
     }
 
     /// Streams open now, in all.
     pub fn open_streams(&self) -> u32 {
-        self.lock().streams
+        self.state.with(|state| state.streams)
     }
 
     /// The link's entry, made if the table has room (after forgetting the links that have nothing
@@ -272,11 +272,12 @@ impl PublicLimiter {
     }
 
     fn close_stream(&self, link: LinkKey) {
-        let mut state = self.lock();
-        state.streams = state.streams.saturating_sub(1);
-        if let Some(entry) = state.links.get_mut(&link) {
-            entry.streams = entry.streams.saturating_sub(1);
-        }
+        self.state.with(|state| {
+            state.streams = state.streams.saturating_sub(1);
+            if let Some(entry) = state.links.get_mut(&link) {
+                entry.streams = entry.streams.saturating_sub(1);
+            }
+        })
     }
 }
 
@@ -422,14 +423,14 @@ mod tests {
             l.admit(link(n)).unwrap();
             tokio::time::advance(Duration::from_millis(2)).await;
         }
-        assert!(l.lock().links.len() <= MAX_LINKS);
+        assert!(l.state.with(|state| state.links.len()) <= MAX_LINKS);
         // streams hold a link in the table: it is not forgotten while one is open
         let permit = l.open_stream(link(0)).unwrap();
         tokio::time::advance(secs(10)).await;
         for n in 10_000..(10_000 + 2 * u32::try_from(MAX_LINKS).unwrap()) {
             let _ = l.admit(link(n));
         }
-        assert!(l.lock().links.contains_key(&link(0)));
+        assert!(l.state.with(|state| state.links.contains_key(&link(0))));
         drop(permit);
     }
 

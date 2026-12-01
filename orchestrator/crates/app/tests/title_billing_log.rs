@@ -9,7 +9,8 @@
 
 mod support;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use orch_cell::Cell;
+use std::sync::Arc;
 
 use orch_core::ThreadState;
 use orch_ports::ToolSecret;
@@ -21,14 +22,11 @@ use support::{World, alice_sub as alice, eventually};
 
 /// Every log line's message, as the process emits it.
 #[derive(Clone, Default)]
-struct Captured(Arc<Mutex<String>>);
+struct Captured(Arc<Cell<String>>);
 
 impl Captured {
     fn text(&self) -> String {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.0.with(|state| state.clone())
     }
 }
 
@@ -58,10 +56,11 @@ impl tracing::Subscriber for Captured {
     fn event(&self, event: &tracing::Event<'_>) {
         let mut fields = Fields(String::new());
         event.record(&mut fields);
-        let mut log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        log.push_str(event.metadata().name());
-        log.push_str(&fields.0);
-        log.push('\n');
+        self.0.with(|log| {
+            log.push_str(event.metadata().name());
+            log.push_str(&fields.0);
+            log.push('\n');
+        })
     }
 
     fn enter(&self, _: &tracing::span::Id) {}

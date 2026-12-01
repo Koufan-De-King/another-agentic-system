@@ -7,11 +7,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
 mod support;
+use orch_cell::Cell;
 use orch_store_postgres::PgPool;
 use orch_store_postgres::sql::{SqlError, Tx};
 use orch_store_postgres::sql::{query, query_as, query_scalar};
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use orch_core::{Classify, ErrorClass, UserId};
@@ -773,17 +774,17 @@ async fn a_row_that_is_not_a_definition_is_corrupt_and_the_message_holds_nothing
 
 /// What the logs of the thread that runs a test say.
 #[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
+struct Captured(Arc<Cell<Vec<u8>>>);
 
 impl Captured {
     fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        String::from_utf8(self.0.with(|state| state.clone())).unwrap()
     }
 }
 
 impl std::io::Write for Captured {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0.with(|state| state.extend_from_slice(buf));
         Ok(buf.len())
     }
 
@@ -845,8 +846,8 @@ async fn a_row_that_does_not_read_back_is_warned_of_by_its_id_and_by_nothing_els
     // of the thread that first reaches it, and a thread with none caches "never" for everybody (the
     // warning then reaches no subscriber, here about one run in five). A global subscriber that
     // records nothing makes it ask each thread's own default every time, as `usage_ledger.rs` does.
-    static GLOBAL: std::sync::Once = std::sync::Once::new();
-    GLOBAL.call_once(|| {
+    static GLOBAL: orch_cell::OnceCell<()> = orch_cell::OnceCell::const_new();
+    orch_cell::get_or_init(&GLOBAL, || {
         let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
     });
     let captured = Captured::default();

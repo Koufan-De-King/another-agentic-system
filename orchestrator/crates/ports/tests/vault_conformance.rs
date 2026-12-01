@@ -60,7 +60,7 @@ enum Leak {
 /// such version: a store that keeps what a caller can already read to itself.
 struct Leaky {
     inner: MemoryVault,
-    last: std::sync::Mutex<Vec<u8>>,
+    last: orch_cell::Cell<Vec<u8>>,
     leak: Leak,
 }
 
@@ -69,17 +69,13 @@ impl Leaky {
     fn new(leak: Leak, clock: FixedClock) -> Self {
         Leaky {
             inner: MemoryVault::new(clock),
-            last: std::sync::Mutex::new(Vec::new()),
+            last: orch_cell::Cell::new(Vec::new()),
             leak,
         }
     }
 
     fn leak(&self) -> VaultError {
-        let kept = self
-            .last
-            .lock()
-            .map(|last| last.clone())
-            .unwrap_or_default();
+        let kept = self.last.get();
         let text = String::from_utf8_lossy(&kept).into_owned();
         match self.leak {
             Leak::No => VaultError::UnknownVersion,
@@ -99,9 +95,7 @@ impl VaultStore for Leaky {
         name: &VaultName,
         material: &SecretMaterial,
     ) -> Result<VaultRef, VaultError> {
-        if let Ok(mut last) = self.last.lock() {
-            *last = material.expose().to_vec();
-        }
+        self.last.set(material.expose().to_vec());
         self.inner.put(owner, name, material).await
     }
 

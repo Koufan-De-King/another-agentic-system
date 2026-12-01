@@ -14,9 +14,10 @@
 //! cases the model behind it is never asked — its journal (`ScriptedModel::calls`) is the proof.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use orch_app::{App, AppConfig, Dispatcher, NewThread, TaskSettings};
@@ -49,9 +50,9 @@ pub struct Injector {
     leases: Arc<MemoryRunLeases>,
     at_zero: BTreeSet<UserId>,
     /// The account the injector stamped for each call it let through, in order.
-    stamped: Arc<Mutex<Vec<UserId>>>,
+    stamped: Arc<Cell<Vec<UserId>>>,
     /// The key the lease handed out for each call, in order: what `Authorization` carried.
-    keys: Arc<Mutex<Vec<String>>>,
+    keys: Arc<Cell<Vec<String>>>,
     /// Every question the worker sent to the injector, refused or not.
     asked: Arc<AtomicUsize>,
 }
@@ -74,10 +75,7 @@ impl Injector {
     }
 
     pub fn stamped(&self) -> Vec<UserId> {
-        self.stamped
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.stamped.with(|state| state.clone())
     }
 
     pub fn asked(&self) -> usize {
@@ -85,10 +83,7 @@ impl Injector {
     }
 
     pub fn keys(&self) -> Vec<String> {
-        self.keys
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.keys.with(|state| state.clone())
     }
 }
 
@@ -107,14 +102,9 @@ impl ChatModel for Injector {
         // The lease's account is the person's `sub` (an `AccountId`, ADR 0108); the bookkeeping here
         // is by person, and the test people's ids are lower case, so the two read the same.
         let account = UserId::new(lease.account().as_str());
-        self.stamped
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(account.clone());
+        self.stamped.with(|state| state.push(account.clone()));
         self.keys
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(lease.token().expose().to_owned());
+            .with(|state| state.push(lease.token().expose().to_owned()));
         if self.at_zero.contains(&account) {
             // The Envoy filter's answer for a spent balance, before the model endpoint.
             return Err(ModelError::Rejected("402: model_locked".to_owned()));
@@ -127,8 +117,8 @@ impl ChatModel for Injector {
 #[derive(Clone)]
 pub struct Broker {
     leases: Arc<MemoryRunLeases>,
-    binds: Arc<Mutex<Vec<RunBinding>>>,
-    unbinds: Arc<Mutex<Vec<RunId>>>,
+    binds: Arc<Cell<Vec<RunBinding>>>,
+    unbinds: Arc<Cell<Vec<RunId>>>,
 }
 
 impl Broker {
@@ -141,17 +131,11 @@ impl Broker {
     }
 
     pub fn binds(&self) -> Vec<RunBinding> {
-        self.binds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.binds.with(|state| state.clone())
     }
 
     pub fn unbinds(&self) -> Vec<RunId> {
-        self.unbinds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.unbinds.with(|state| state.clone())
     }
 }
 
@@ -162,19 +146,13 @@ impl RunBindings for Broker {
             .bind(binding.clone())
             .await
             .map_err(|_| RunBindingError::Conflict);
-        self.binds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(binding);
+        self.binds.with(|state| state.push(binding));
         outcome
     }
 
     async fn unbind(&self, run: &RunId) -> Result<(), RunBindingError> {
         let outcome = self.leases.unbind(run).await;
-        self.unbinds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(run.clone());
+        self.unbinds.with(|state| state.push(run.clone()));
         outcome.map_err(|_| RunBindingError::Unreachable)
     }
 }

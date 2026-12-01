@@ -490,17 +490,19 @@ fn failure_err(failure: DbFailure) -> UserToolServerStoreError {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
+
+    use orch_cell::Cell;
 
     use super::*;
 
     /// What the logs of the thread that runs a test say.
     #[derive(Clone, Default)]
-    struct Captured(Arc<Mutex<Vec<u8>>>);
+    struct Captured(Arc<Cell<Vec<u8>>>);
 
     impl std::io::Write for Captured {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
+            self.0.with(|state| state.extend_from_slice(buf));
             Ok(buf.len())
         }
 
@@ -526,7 +528,7 @@ mod tests {
             .with_ansi(false)
             .finish();
         let result = tracing::subscriber::with_default(subscriber, read);
-        let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        let log = String::from_utf8(captured.0.with(|state| state.clone())).unwrap();
         (result, log)
     }
 

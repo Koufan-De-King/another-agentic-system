@@ -13,8 +13,9 @@
 //! checksum of an object. The plain store, [`MemoryArtifacts::new`], has none of this and answers
 //! "not supported" like the directory store.
 
+use orch_cell::Cell;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -76,7 +77,7 @@ struct Presign {
 /// look into while the application holds another.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryArtifacts {
-    objects: Arc<Mutex<Objects>>,
+    objects: Arc<Cell<Objects>>,
     presign: Option<Presign>,
 }
 
@@ -119,24 +120,19 @@ impl MemoryArtifacts {
         self
     }
 
-    fn lock(&self) -> MutexGuard<'_, Objects> {
-        // A test that panicked while holding the lock left a map that is still whole.
-        self.objects.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// How many files are kept.
     pub fn len(&self) -> usize {
-        self.lock().len()
+        self.objects.with(|state| state.len())
     }
 
     /// Whether no file is kept.
     pub fn is_empty(&self) -> bool {
-        self.lock().is_empty()
+        self.objects.with(|state| state.is_empty())
     }
 
     /// Whether a file is kept under `key`.
     pub fn contains(&self, key: &ArtifactKey) -> bool {
-        self.lock().contains_key(key)
+        self.objects.with(|state| state.contains_key(key))
     }
 
     /// Plays the agent's `PUT` and the bucket's answer: sends `bytes` the way `put` says, at `at`.
@@ -168,14 +164,16 @@ impl MemoryArtifacts {
             sha256: *key.sha256(),
             filename,
         };
-        self.lock().insert(
-            key,
-            Stored {
-                meta,
-                bytes,
-                modified: Some(at),
-            },
-        );
+        self.objects.with(|state| {
+            state.insert(
+                key,
+                Stored {
+                    meta,
+                    bytes,
+                    modified: Some(at),
+                },
+            )
+        });
         Ok(())
     }
 
@@ -211,7 +209,9 @@ impl MemoryArtifacts {
         if expires.is_none_or(|t| at.as_second() >= t) {
             return Err("AccessDenied: Request has expired".to_owned());
         }
-        let stored = self.lock().get(&key).cloned().ok_or("NoSuchKey")?;
+        let stored = self
+            .objects
+            .with(|state| state.get(&key).cloned().ok_or("NoSuchKey"))?;
         Ok(Download {
             bytes: stored.bytes,
             content_disposition: disposition,
@@ -229,14 +229,16 @@ impl ArtifactStore for MemoryArtifacts {
         meta: &ArtifactMeta,
     ) -> Result<(), ArtifactError> {
         meta.check(key, &bytes)?;
-        self.lock().insert(
-            *key,
-            Stored {
-                meta: meta.clone(),
-                bytes,
-                modified: None,
-            },
-        );
+        self.objects.with(|state| {
+            state.insert(
+                *key,
+                Stored {
+                    meta: meta.clone(),
+                    bytes,
+                    modified: None,
+                },
+            )
+        });
         Ok(())
     }
 
@@ -244,7 +246,7 @@ impl ArtifactStore for MemoryArtifacts {
         &self,
         key: &ArtifactKey,
     ) -> Result<Option<(ArtifactMeta, ByteStream)>, ArtifactError> {
-        let found = self.lock().get(key).cloned();
+        let found = self.objects.with(|state| state.get(key).cloned());
         Ok(found.map(|stored| {
             let mut meta = stored.meta;
             meta.size = stored.bytes.len() as u64;
@@ -253,23 +255,25 @@ impl ArtifactStore for MemoryArtifacts {
     }
 
     async fn delete(&self, key: &ArtifactKey) -> Result<(), ArtifactError> {
-        self.lock().remove(key);
+        self.objects.with(|state| state.remove(key));
         Ok(())
     }
 
     async fn copy(&self, from: &ArtifactKey, to: &ArtifactKey) -> Result<(), ArtifactError> {
         from.check_copy_to(to)?;
-        let mut objects = self.lock();
-        let found = objects.get(from).cloned().ok_or(ArtifactError::NotFound)?;
-        objects.insert(*to, found);
-        Ok(())
+        self.objects.with(|objects| {
+            let found = objects.get(from).cloned().ok_or(ArtifactError::NotFound)?;
+            objects.insert(*to, found);
+            Ok(())
+        })
     }
 
     async fn delete_prefix(&self, thread: ThreadId) -> Result<u64, ArtifactError> {
-        let mut objects = self.lock();
-        let before = objects.len();
-        objects.retain(|key, _| key.thread() != thread);
-        Ok((before - objects.len()) as u64)
+        self.objects.with(|objects| {
+            let before = objects.len();
+            objects.retain(|key, _| key.thread() != thread);
+            Ok((before - objects.len()) as u64)
+        })
     }
 
     fn can_presign(&self) -> bool {
@@ -343,14 +347,16 @@ impl ArtifactStore for MemoryArtifacts {
         let Some(presign) = self.presign else {
             return Err(ArtifactError::Unsupported);
         };
-        Ok(self.lock().get(key).map(|stored| ArtifactHead {
-            size: stored.bytes.len() as u64,
-            media_type: Some(stored.meta.media_type.clone()),
-            filename: stored.meta.filename.clone(),
-            sha256: presign
-                .report_checksums
-                .then(|| Sha256::digest(&stored.bytes).into()),
-            last_modified: stored.modified,
+        Ok(self.objects.with(|state| {
+            state.get(key).map(|stored| ArtifactHead {
+                size: stored.bytes.len() as u64,
+                media_type: Some(stored.meta.media_type.clone()),
+                filename: stored.meta.filename.clone(),
+                sha256: presign
+                    .report_checksums
+                    .then(|| Sha256::digest(&stored.bytes).into()),
+                last_modified: stored.modified,
+            })
         }))
     }
 }

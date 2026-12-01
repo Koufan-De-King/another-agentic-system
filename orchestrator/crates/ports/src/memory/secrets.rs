@@ -3,8 +3,9 @@
 //! bundle when it needs credentials to be kept. It **seals nothing**: it holds the material in
 //! memory as it is, for a test.
 
+use orch_cell::Cell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use orch_core::UserId;
 
@@ -30,7 +31,7 @@ impl State {
 /// look into while the application holds another.
 #[derive(Debug, Clone, Default)]
 pub struct MemorySecretStore {
-    state: Arc<Mutex<State>>,
+    state: Arc<Cell<State>>,
 }
 
 impl MemorySecretStore {
@@ -39,36 +40,30 @@ impl MemorySecretStore {
         Self::default()
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
-        // A test that panicked while holding the lock left a map that is still whole.
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Like `lock`, for a call: refused while the store is [down](Self::set_down).
-    fn up(&self) -> Result<MutexGuard<'_, State>, SecretError> {
-        let state = self.lock();
-        if state.down {
+    fn up(&self) -> Result<&Cell<State>, SecretError> {
+        if self.state.with(|state| state.down) {
             return Err(SecretError::unavailable(
                 "the in-memory store was taken down",
             ));
         }
-        Ok(state)
+        Ok(self.state.as_ref())
     }
 
     /// Makes every call fail as a store that cannot be reached would ([`SecretError::Unavailable`])
     /// until it is set up again; nothing is lost.
     pub fn set_down(&self, down: bool) {
-        self.lock().down = down;
+        self.state.with(|state| state.down = down);
     }
 
     /// How many secrets are kept, of every owner.
     pub fn len(&self) -> usize {
-        self.lock().secrets.len()
+        self.state.with(|state| state.secrets.len())
     }
 
     /// Whether no secret is kept.
     pub fn is_empty(&self) -> bool {
-        self.lock().secrets.is_empty()
+        self.state.with(|state| state.secrets.is_empty())
     }
 }
 
@@ -79,12 +74,13 @@ impl SecretStore for MemorySecretStore {
         server: &SecretServer,
         material: &SecretMaterial,
     ) -> Result<SecretVersion, SecretError> {
-        let mut state = self.up()?;
-        let version = state.next_version();
-        state
-            .secrets
-            .insert((owner.clone(), server.clone()), (version, material.clone()));
-        Ok(version)
+        self.up()?.with(|state| {
+            let version = state.next_version();
+            state
+                .secrets
+                .insert((owner.clone(), server.clone()), (version, material.clone()));
+            Ok(version)
+        })
     }
 
     async fn get(
@@ -94,13 +90,12 @@ impl SecretStore for MemorySecretStore {
     ) -> Result<Option<(SecretVersion, SecretMaterial)>, SecretError> {
         Ok(self
             .up()?
-            .secrets
-            .get(&(owner.clone(), server.clone()))
-            .cloned())
+            .with(|state| state.secrets.get(&(owner.clone(), server.clone())).cloned()))
     }
 
     async fn delete(&self, owner: &UserId, server: &SecretServer) -> Result<(), SecretError> {
-        self.up()?.secrets.remove(&(owner.clone(), server.clone()));
+        self.up()?
+            .with(|state| state.secrets.remove(&(owner.clone(), server.clone())));
         Ok(())
     }
 
@@ -111,14 +106,15 @@ impl SecretStore for MemorySecretStore {
         expected: SecretVersion,
         material: &SecretMaterial,
     ) -> Result<SecretVersion, SecretError> {
-        let mut state = self.up()?;
-        let key = (owner.clone(), server.clone());
-        match state.secrets.get(&key) {
-            Some((version, _)) if *version == expected => {}
-            _ => return Err(SecretError::Conflict),
-        }
-        let version = state.next_version();
-        state.secrets.insert(key, (version, material.clone()));
-        Ok(version)
+        self.up()?.with(|state| {
+            let key = (owner.clone(), server.clone());
+            match state.secrets.get(&key) {
+                Some((version, _)) if *version == expected => {}
+                _ => return Err(SecretError::Conflict),
+            }
+            let version = state.next_version();
+            state.secrets.insert(key, (version, material.clone()));
+            Ok(version)
+        })
     }
 }

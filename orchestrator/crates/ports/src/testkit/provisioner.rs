@@ -121,22 +121,6 @@ pub async fn a_suspended_agent_is_resumed_and_the_call_waits_for_ready<F: Provis
     assert_eq!(f.agent_count(), 1, "a resume makes no second agent");
 }
 
-/// One owner has one agent per kind.
-pub async fn a_kind_has_its_own_agent<F: ProvisionerFixture>(f: F) {
-    let p = f.provisioner();
-    let o = owner("erin");
-    let coder = p
-        .ensure_ready(&o, AgentKind::Coder, &account())
-        .await
-        .unwrap();
-    let ws = p
-        .ensure_ready(&o, AgentKind::Workspace, &account())
-        .await
-        .unwrap();
-    assert_ne!(coder.name, ws.name);
-    assert_eq!(f.agent_count(), 2);
-}
-
 /// Suspending or deleting an owner's agent leaves another owner's alone.
 pub async fn another_owners_agent_is_never_touched<F: ProvisionerFixture>(f: F) {
     let p = f.provisioner();

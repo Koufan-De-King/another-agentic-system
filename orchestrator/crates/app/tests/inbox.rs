@@ -1023,7 +1023,7 @@ async fn a_no_op_decided_on_a_thread_that_has_moved_is_decided_again() {
 #[derive(Clone)]
 struct RacyStore {
     inner: MemoryStore,
-    hook: Arc<std::sync::Mutex<Option<futures::future::BoxFuture<'static, ()>>>>,
+    hook: Arc<tokio::sync::Mutex<Option<futures::future::BoxFuture<'static, ()>>>>,
 }
 
 macro_rules! delegate {
@@ -1040,7 +1040,7 @@ impl ThreadStore for RacyStore {
     async fn get_watch(&self, key: &str) -> Result<Option<ThreadId>, StoreError> {
         let found = self.inner.get_watch(key).await?;
         if found.is_none() {
-            let hook = self.hook.lock().unwrap().take();
+            let hook = self.hook.lock().await.take();
             if let Some(hook) = hook {
                 hook.await;
             }
@@ -1269,7 +1269,7 @@ async fn a_watch_that_lands_between_the_lookup_and_the_park_is_not_missed() {
     };
     let racing = Arc::clone(&app);
     let thread = t.id;
-    *hook.lock().unwrap() = Some(Box::pin(async move {
+    *hook.lock().await = Some(Box::pin(async move {
         racing
             .apply(thread, branch(), None, None, None)
             .await
@@ -1281,10 +1281,7 @@ async fn a_watch_that_lands_between_the_lookup_and_the_park_is_not_missed() {
     }));
 
     assert_eq!(worker.tick().await, 1);
-    assert!(
-        hook.lock().unwrap().is_none(),
-        "the commit ran in the window"
-    );
+    assert!(hook.lock().await.is_none(), "the commit ran in the window");
     let row = store.inner.get_inbox(id).await.unwrap().unwrap();
     assert_eq!(
         row.status,

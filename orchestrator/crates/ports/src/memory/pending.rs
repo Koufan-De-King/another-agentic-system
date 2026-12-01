@@ -2,8 +2,9 @@
 //! suite (`pending_authorizations_conformance!`), and what a test of the application or the API puts
 //! in the bundle.
 
+use orch_cell::Cell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use orch_core::UserId;
@@ -44,7 +45,7 @@ impl State {
 /// one to look into while the application holds another.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryPendingAuthorizations {
-    state: Arc<Mutex<State>>,
+    state: Arc<Cell<State>>,
 }
 
 impl MemoryPendingAuthorizations {
@@ -53,35 +54,29 @@ impl MemoryPendingAuthorizations {
         Self::default()
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
-        // A test that panicked while holding the lock left maps that are still whole.
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn up(&self) -> Result<MutexGuard<'_, State>, PendingAuthorizationError> {
-        let state = self.lock();
-        if state.down {
+    fn up(&self) -> Result<&Cell<State>, PendingAuthorizationError> {
+        if self.state.with(|state| state.down) {
             return Err(PendingAuthorizationError::unavailable(
                 "the in-memory store was taken down",
             ));
         }
-        Ok(state)
+        Ok(self.state.as_ref())
     }
 
     /// Makes every call fail as a store that cannot be reached would until it is set up again;
     /// nothing is lost.
     pub fn set_down(&self, down: bool) {
-        self.lock().down = down;
+        self.state.with(|state| state.down = down);
     }
 
     /// How many states are kept, of every owner, ended ones not yet forgotten included.
     pub fn len(&self) -> usize {
-        self.lock().by_digest.len()
+        self.state.with(|state| state.by_digest.len())
     }
 
     /// Whether no state is kept.
     pub fn is_empty(&self) -> bool {
-        self.lock().by_digest.is_empty()
+        self.state.with(|state| state.by_digest.is_empty())
     }
 }
 
@@ -105,33 +100,34 @@ impl PendingAuthorizations for MemoryPendingAuthorizations {
         expires_at: Timestamp,
         now: Timestamp,
     ) -> Result<(), PendingAuthorizationError> {
-        let mut kept = self.up()?;
-        let ended: Vec<StateDigest> = kept
-            .by_digest
-            .iter()
-            .filter(|(_, entry)| entry.expires_at <= now)
-            .map(|(digest, _)| *digest)
-            .collect();
-        for digest in ended {
+        self.up()?.with(|kept| {
+            let ended: Vec<StateDigest> = kept
+                .by_digest
+                .iter()
+                .filter(|(_, entry)| entry.expires_at <= now)
+                .map(|(digest, _)| *digest)
+                .collect();
+            for digest in ended {
+                kept.remove(&digest);
+            }
+            let digest = StateDigest::of(state);
+            // an earlier put of the same state, and the state this server had pending
             kept.remove(&digest);
-        }
-        let digest = StateDigest::of(state);
-        // an earlier put of the same state, and the state this server had pending
-        kept.remove(&digest);
-        let key = (owner.clone(), server.clone());
-        if let Some(earlier) = kept.by_server.get(&key).copied() {
-            kept.remove(&earlier);
-        }
-        kept.by_server.insert(key, digest);
-        kept.by_digest.insert(
-            digest,
-            Entry {
-                owner: owner.clone(),
-                server: server.clone(),
-                expires_at,
-            },
-        );
-        Ok(())
+            let key = (owner.clone(), server.clone());
+            if let Some(earlier) = kept.by_server.get(&key).copied() {
+                kept.remove(&earlier);
+            }
+            kept.by_server.insert(key, digest);
+            kept.by_digest.insert(
+                digest,
+                Entry {
+                    owner: owner.clone(),
+                    server: server.clone(),
+                    expires_at,
+                },
+            );
+            Ok(())
+        })
     }
 
     async fn take(
@@ -139,10 +135,11 @@ impl PendingAuthorizations for MemoryPendingAuthorizations {
         state: &OAuthState,
         now: Timestamp,
     ) -> Result<Option<PendingAuthorization>, PendingAuthorizationError> {
-        let mut kept = self.up()?;
-        Ok(kept
-            .remove(&StateDigest::of(state))
-            .filter(|entry| now < entry.expires_at)
-            .map(|entry| PendingAuthorization::new(entry.owner, entry.server)))
+        self.up()?.with(|kept| {
+            Ok(kept
+                .remove(&StateDigest::of(state))
+                .filter(|entry| now < entry.expires_at)
+                .map(|entry| PendingAuthorization::new(entry.owner, entry.server)))
+        })
     }
 }

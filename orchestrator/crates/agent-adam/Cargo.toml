@@ -18,6 +18,7 @@ embedded = ["dep:adam-engine", "dep:adam-store-sqlite"]
 testkit = ["orch-ports/testkit", "dep:jiff", "dep:uuid"]
 
 [dependencies]
+orch-cell.workspace = true
 orch-core.workspace = true
 orch-ports.workspace = true
 orch-a2a-mapping.workspace = true

@@ -16,9 +16,21 @@
 //!   `live_flush` for a reply, at once on the last piece;
 //!
 //! and every `live_refresh` it republishes the whole known text from offset 0, in pieces of at most
-//! [`MAX_LIVE_PIECE_BYTES`], for each reply that is still open and small enough. A reply is
-//! forgotten when its last piece is published or when its whole text reaches the log
-//! ([`LiveRelay::persisted`]). At most [`MAX_OPEN_STREAMS`] replies are followed at once.
+//! [`MAX_LIVE_PIECE_BYTES`], for each reply that is still open and small enough. That interval
+//! **stretches while a reply's stream is quiet** (ANR-1703): it doubles for each base interval
+//! without a piece, up to [`REFRESH_STRETCH`] doublings, and snaps back to the base with the next
+//! piece. A reply is forgotten when its last piece is published or when its whole text reaches the
+//! log ([`LiveRelay::persisted`]). At most [`MAX_OPEN_STREAMS`] replies are followed at once.
+//!
+//! The refresh is what gives a viewer that connects mid-stream (or lost a piece) the text so far,
+//! and its cost is the whole text: eleven notifications for the longest reply the relay holds, at
+//! every interval. While the agent is writing, the pieces already carry the text and the refresh
+//! runs at the base interval, so nothing a viewer sees today is slower. Only a reply that has gone
+//! quiet — a stalled agent, a long tool call, a finished paragraph — stretches it, where the pieces
+//! say nothing and the refresh is the only traffic. It is stretched, never dropped: the bound keeps
+//! a viewer that joins a stalled reply waiting at most eight base intervals (8 s by default, under
+//! the surface's 15 s SSE keepalive), and the interval never goes below the base, so this change
+//! cannot make the relay publish more than it did.
 
 use std::time::Duration;
 
@@ -29,12 +41,33 @@ use tokio::time::Instant;
 /// Most replies one delegation relays at once; a reply beyond that is relayed without a refresh.
 const MAX_OPEN_STREAMS: usize = 8;
 
+/// How far the refresh interval stretches while a reply's stream is quiet: it doubles for each base
+/// interval without a piece, up to this many doublings — eight times the base, 8 s by default.
+///
+/// Eight because the wait it costs a viewer that joins mid-stream stays under the surface's 15 s
+/// SSE keepalive (`ApiConfig::sse_keepalive`) with room to spare, and because a refresh of the
+/// longest reply the relay holds (64 KiB, eleven notifications) then costs about one notification a
+/// second instead of eleven.
+const REFRESH_STRETCH: u32 = 3;
+
+/// How long a stream that has been quiet for `quiet` waits between refreshes: `base`, doubled for
+/// each `base` of quiet, up to [`REFRESH_STRETCH`] doublings. Never less than `base`.
+fn refresh_after(base: Duration, quiet: Duration) -> Duration {
+    if base.is_zero() {
+        return base;
+    }
+    let steps = (quiet.as_nanos() / base.as_nanos()).min(u128::from(REFRESH_STRETCH));
+    let steps = u32::try_from(steps).unwrap_or(REFRESH_STRETCH);
+    base * (1u32 << steps)
+}
+
 /// What the relay is told to do, from the dispatcher's configuration.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LiveTiming {
     /// The least time between two publishes of one reply.
     pub flush: Duration,
-    /// How often the text so far is published again from offset 0.
+    /// How often the text so far is published again from offset 0 — the base of the interval, which
+    /// stretches while the reply is quiet (see [`refresh_after`]).
     pub refresh: Duration,
     /// The most text the relay holds per reply for the refresh, in bytes.
     pub max_bytes: usize,
@@ -56,6 +89,12 @@ struct Stream {
     /// When the reply was last published, and last republished from the start.
     flushed: Instant,
     refreshed: Instant,
+    /// When a piece last arrived: what the stretch of the refresh interval reads.
+    seen: Instant,
+    /// The interval the next refresh waits: the base while pieces arrive, longer once the stream
+    /// has been quiet. Set at the last refresh (and with every piece), never while a timer waits, so
+    /// a deadline does not move under the sleep.
+    refresh_every: Duration,
 }
 
 /// The relay of one consumed stream. See the module documentation.
@@ -97,7 +136,7 @@ impl<'a, W: Wakeup> LiveRelay<'a, W> {
                     .known
                     .as_ref()
                     .filter(|k| !k.is_empty())
-                    .map(|_| s.refreshed + self.timing.refresh);
+                    .map(|_| s.refreshed + s.refresh_every);
                 [flush, refresh]
             })
             .flatten()
@@ -126,12 +165,18 @@ impl<'a, W: Wakeup> LiveRelay<'a, W> {
                     pending_at: chunk.offset,
                     flushed: now.checked_sub(self.timing.flush).unwrap_or(now),
                     refreshed: now,
+                    seen: now,
+                    refresh_every: self.timing.refresh,
                 });
                 self.streams.len() - 1
             }
         };
         let max_bytes = self.timing.max_bytes;
         let s = &mut self.streams[at];
+        // A piece is traffic: the refresh is not needed to carry the text while pieces come, so it
+        // is back at the base interval, and the quiet time starts again from here.
+        s.seen = now;
+        s.refresh_every = self.timing.refresh;
 
         // Where the piece lands: an overlap is trimmed to what is new, a gap is published as it is
         // (the viewers place it or ignore it) and means the text is no longer known whole.
@@ -211,11 +256,15 @@ impl<'a, W: Wakeup> LiveRelay<'a, W> {
                 s.flushed = now;
             }
             if let Some(known) = s.known.as_ref().filter(|k| !k.is_empty())
-                && now >= s.refreshed + self.timing.refresh
+                && now >= s.refreshed + s.refresh_every
             {
                 // The whole text so far, which includes whatever was pending a moment ago.
                 out.push((s.id.clone(), s.kind, 0, known.clone()));
                 s.refreshed = now;
+                // A reply that was quiet stretches the next interval; one that was written to is
+                // back at the base already (see `chunk`).
+                s.refresh_every =
+                    refresh_after(self.timing.refresh, now.saturating_duration_since(s.seen));
             }
         }
         for (id, kind, offset, text) in out {
@@ -532,6 +581,72 @@ mod tests {
         tokio::time::advance(REFRESH * 3).await;
         relay.tick().await;
         assert!(heard(&mut sub).is_empty(), "no refresh past the bound");
+    }
+
+    /// A reply that has gone quiet is republished less and less often, and the next piece brings
+    /// the base interval back (ANR-1703). The refresh is what gives a viewer that joins mid-stream
+    /// the text so far: while pieces arrive it runs at the base, exactly as before, and it is only
+    /// stretched while the pieces say nothing — never dropped, and never below the base.
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_reply_is_refreshed_less_often_and_a_piece_restores_the_base() {
+        let wakeup = MemoryWakeup::new();
+        let mut sub = wakeup.subscribe_live();
+        let mut relay = relay(&wakeup);
+        relay.chunk(chunk("S", 0, "Fib", LiveEnd::Open)).await;
+        heard(&mut sub);
+
+        // The first refresh is at the base interval, as it always was, and it is the text so far.
+        assert_eq!(relay.deadline(), Some(Instant::now() + REFRESH));
+        tokio::time::advance(REFRESH).await;
+        relay.tick().await;
+        assert_eq!(said(&heard(&mut sub), "S"), "Fib");
+        // The reply is quiet: the next interval is twice the base, then the cap at eight times it.
+        assert_eq!(relay.deadline(), Some(Instant::now() + REFRESH * 2));
+        tokio::time::advance(REFRESH * 2).await;
+        relay.tick().await;
+        assert_eq!(said(&heard(&mut sub), "S"), "Fib");
+        assert_eq!(relay.deadline(), Some(Instant::now() + REFRESH * 8));
+        tokio::time::advance(REFRESH * 8).await;
+        relay.tick().await;
+        assert_eq!(said(&heard(&mut sub), "S"), "Fib");
+        // The cap holds: a reply that stays quiet is still refreshed, eight base intervals apart.
+        assert_eq!(relay.deadline(), Some(Instant::now() + REFRESH * 8));
+
+        // A piece: the base interval is back, and the refresh carries the new text.
+        relay.chunk(chunk("S", 3, "onacci", LiveEnd::Open)).await;
+        heard(&mut sub);
+        assert!(
+            relay
+                .deadline()
+                .is_some_and(|d| d <= Instant::now() + REFRESH),
+            "a piece brings the base interval back"
+        );
+        tokio::time::advance(REFRESH).await;
+        relay.tick().await;
+        assert_eq!(said(&heard(&mut sub), "S"), "Fibonacci");
+    }
+
+    /// The interval is never below the base, whatever the traffic: this change cannot make the relay
+    /// publish more often than it did, so it cannot spin.
+    #[test]
+    fn the_refresh_interval_is_never_below_the_base_and_saturates_at_the_cap() {
+        let base = Duration::from_secs(1);
+        assert_eq!(refresh_after(base, Duration::ZERO), base);
+        assert_eq!(refresh_after(base, Duration::from_millis(999)), base);
+        assert_eq!(refresh_after(base, base), base * 2);
+        assert_eq!(refresh_after(base, base * 2), base * 4);
+        assert_eq!(refresh_after(base, base * 3), base * 8);
+        assert_eq!(refresh_after(base, base * 600), base * 8);
+        // A base of zero (a misconfiguration) is not a division by zero and not a busy loop.
+        assert_eq!(refresh_after(Duration::ZERO, base), Duration::ZERO);
+        for quiet in [0, 1, 500, 1_000, 7_999, 100_000] {
+            let quiet = Duration::from_millis(quiet);
+            let after = refresh_after(base, quiet);
+            assert!(
+                (base..=base * 8).contains(&after),
+                "{quiet:?} gave {after:?}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

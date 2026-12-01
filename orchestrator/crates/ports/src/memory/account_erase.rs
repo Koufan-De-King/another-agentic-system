@@ -5,8 +5,9 @@
 //! and tool servers, and the rows of a usage ledger. A test seeds and reads it through
 //! [`EraseWorld`], the fixture the conformance testkit is written against.
 
+use orch_cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
 use orch_core::{ThreadId, UserId};
@@ -52,7 +53,7 @@ struct World {
 #[derive(Clone)]
 pub struct MemoryAccountErase {
     pseudonym_key: Arc<Vec<u8>>,
-    world: Arc<Mutex<World>>,
+    world: Arc<Cell<World>>,
 }
 
 impl MemoryAccountErase {
@@ -60,17 +61,14 @@ impl MemoryAccountErase {
     pub fn new(pseudonym_key: &[u8]) -> Self {
         MemoryAccountErase {
             pseudonym_key: Arc::new(pseudonym_key.to_vec()),
-            world: Arc::new(Mutex::new(World::default())),
+            world: Arc::new(Cell::new(World::default())),
         }
     }
 
     /// The people who have records.
     pub fn people(&self) -> Vec<UserId> {
-        self.world().people.keys().cloned().collect()
-    }
-
-    fn world(&self) -> MutexGuard<'_, World> {
-        self.world.lock().unwrap_or_else(PoisonError::into_inner)
+        self.world
+            .with(|state| state.people.keys().cloned().collect())
     }
 
     fn pseudonym(&self, account: &UserId) -> String {
@@ -98,122 +96,131 @@ impl AccountErase for MemoryAccountErase {
             .checked_add(SignedDuration::from_hours(i64::from(keep_days) * 24))
             .map_err(|_| EraseError::NoKeep)?;
         let pseudonym = self.pseudonym(account);
-        let mut world = self.world();
-        let has_rows = world.ledger.iter().any(|row| row.owner == account.as_str());
-        let has_records = world.people.get(account).is_some_and(|r| !r.is_empty());
-        if !has_records && !has_rows {
-            return Err(EraseError::NotFound);
-        }
-        let running = world
-            .people
-            .get(account)
-            .map_or(0, |r| r.threads.iter().filter(|t| t.working).count());
-        if running > 0 {
-            return Err(EraseError::Busy { running });
-        }
-        let records = world.people.remove(account).unwrap_or_default();
-        let mut kept = false;
-        for row in &mut world.ledger {
-            if row.owner == account.as_str() {
-                row.owner.clone_from(&pseudonym);
-                row.kept_until = Some(until);
-                kept = true;
+        self.world.with(|world| {
+            let has_rows = world.ledger.iter().any(|row| row.owner == account.as_str());
+            let has_records = world.people.get(account).is_some_and(|r| !r.is_empty());
+            if !has_records && !has_rows {
+                return Err(EraseError::NotFound);
             }
-        }
-        Ok(EraseOutcome {
-            threads_erased: records.threads.len() as u64,
-            files_pending: records.threads.iter().map(|t| t.files).sum(),
-            kept_until: kept.then_some(until),
+            let running = world
+                .people
+                .get(account)
+                .map_or(0, |r| r.threads.iter().filter(|t| t.working).count());
+            if running > 0 {
+                return Err(EraseError::Busy { running });
+            }
+            let records = world.people.remove(account).unwrap_or_default();
+            let mut kept = false;
+            for row in &mut world.ledger {
+                if row.owner == account.as_str() {
+                    row.owner.clone_from(&pseudonym);
+                    row.kept_until = Some(until);
+                    kept = true;
+                }
+            }
+            Ok(EraseOutcome {
+                threads_erased: records.threads.len() as u64,
+                files_pending: records.threads.iter().map(|t| t.files).sum(),
+                kept_until: kept.then_some(until),
+            })
         })
     }
 }
 
 impl EraseWorld for MemoryAccountErase {
     async fn seed(&self, person: &UserId, usage: bool) {
-        let mut world = self.world();
-        let records = world.people.entry(person.clone()).or_default();
-        for files in [2, 1] {
-            records.threads.push(ThreadRec {
-                id: ThreadId(Uuid::now_v7()),
-                files,
-                working: false,
-            });
-        }
-        records.prompts += 2;
-        records.notes += 3;
-        records.devices += 1;
-        records.servers += 2;
-        if usage {
-            for counts in [10, 5] {
-                world.ledger.push(KeptRow {
-                    owner: person.as_str().to_owned(),
-                    counts,
-                    kept_until: None,
+        self.world.with(|world| {
+            let records = world.people.entry(person.clone()).or_default();
+            for files in [2, 1] {
+                records.threads.push(ThreadRec {
+                    id: ThreadId(Uuid::now_v7()),
+                    files,
+                    working: false,
                 });
             }
-        }
+            records.prompts += 2;
+            records.notes += 3;
+            records.devices += 1;
+            records.servers += 2;
+            if usage {
+                for counts in [10, 5] {
+                    world.ledger.push(KeptRow {
+                        owner: person.as_str().to_owned(),
+                        counts,
+                        kept_until: None,
+                    });
+                }
+            }
+        })
     }
 
     async fn set_running(&self, person: &UserId) {
-        if let Some(thread) = self
-            .world()
-            .people
-            .get_mut(person)
-            .and_then(|r| r.threads.first_mut())
-        {
-            thread.working = true;
-        }
+        self.world.with(|state| {
+            if let Some(thread) = state
+                .people
+                .get_mut(person)
+                .and_then(|r| r.threads.first_mut())
+            {
+                thread.working = true;
+            }
+        });
     }
 
     async fn finish_running(&self, person: &UserId) {
-        if let Some(records) = self.world().people.get_mut(person) {
-            for thread in &mut records.threads {
-                thread.working = false;
+        self.world.with(|state| {
+            if let Some(records) = state.people.get_mut(person) {
+                for thread in &mut records.threads {
+                    thread.working = false;
+                }
             }
-        }
+        });
     }
 
     async fn footprint(&self, person: &UserId) -> Footprint {
-        let world = self.world();
-        world
-            .people
-            .get(person)
-            .map_or_else(Footprint::default, |r| Footprint {
-                threads: r.threads.len() as u64,
-                files: r.threads.iter().map(|t| t.files).sum(),
-                prompts: r.prompts,
-                notes: r.notes,
-                devices: r.devices,
-                servers: r.servers,
-            })
+        self.world.with(|world| {
+            world
+                .people
+                .get(person)
+                .map_or_else(Footprint::default, |r| Footprint {
+                    threads: r.threads.len() as u64,
+                    files: r.threads.iter().map(|t| t.files).sum(),
+                    prompts: r.prompts,
+                    notes: r.notes,
+                    devices: r.devices,
+                    servers: r.servers,
+                })
+        })
     }
 
     async fn threads_of(&self, person: &UserId) -> Vec<ThreadId> {
-        self.world()
-            .people
-            .get(person)
-            .map_or_else(Vec::new, |r| r.threads.iter().map(|t| t.id).collect())
+        self.world.with(|state| {
+            state
+                .people
+                .get(person)
+                .map_or_else(Vec::new, |r| r.threads.iter().map(|t| t.id).collect())
+        })
     }
 
     async fn ledger(&self) -> Vec<KeptRow> {
-        self.world().ledger.clone()
+        self.world.with(|state| state.ledger.clone())
     }
 
     async fn late_result(&self, thread: ThreadId) -> LateResult {
-        let mut world = self.world();
-        let live = world
-            .people
-            .values()
-            .any(|r| r.threads.iter().any(|t| t.id == thread));
-        if live {
-            LateResult::Applied
-        } else {
-            world.late_dropped += 1;
-            LateResult::Dropped
-        }
+        self.world.with(|world| {
+            let live = world
+                .people
+                .values()
+                .any(|r| r.threads.iter().any(|t| t.id == thread));
+            if live {
+                LateResult::Applied
+            } else {
+                world.late_dropped += 1;
+                LateResult::Dropped
+            }
+        })
     }
 
     async fn late_dropped(&self) -> u64 {
-        self.world().late_dropped
+        self.world.with(|state| state.late_dropped)
     }
 }

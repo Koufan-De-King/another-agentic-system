@@ -11,6 +11,7 @@ readme = "README.md"
 [dependencies]
 
 [dev-dependencies]
+orch-cell.workspace = true
 orch-core.workspace = true
 orch-ports = { workspace = true, features = ["testkit"] }
 orch-auth-header.workspace = true

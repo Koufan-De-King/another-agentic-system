@@ -8,9 +8,10 @@
 //! (what it asks, what it checks, when it renews), never OpenBao's.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Json;
@@ -151,7 +152,7 @@ fn authority(now: Timestamp) -> Authority {
 struct Fake {
     authority: Authority,
     clock: FixedClock,
-    mode: Mutex<Mode>,
+    mode: Cell<Mode>,
     logins: AtomicUsize,
     signs: AtomicUsize,
     serial: AtomicU64,
@@ -165,24 +166,24 @@ struct Fake {
     extra_chain: AtomicUsize,
     /// Answer `"ca_chain": null`.
     null_chain: AtomicBool,
-    jwts: Mutex<Vec<String>>,
-    sign_bodies: Mutex<Vec<Value>>,
+    jwts: Cell<Vec<String>>,
+    sign_bodies: Cell<Vec<Value>>,
     /// The public point of the key of each CSR.
-    csr_keys: Mutex<Vec<Vec<u8>>>,
+    csr_keys: Cell<Vec<Vec<u8>>>,
     /// For each CSR: how many names it asked for and how many parts its subject had.
-    csr_names: Mutex<Vec<(usize, usize)>>,
+    csr_names: Cell<Vec<(usize, usize)>>,
     /// The DER of each leaf issued.
-    leaves: Mutex<Vec<Vec<u8>>>,
+    leaves: Cell<Vec<Vec<u8>>>,
 }
 
 type Shared = Arc<Fake>;
 
 impl Fake {
     fn mode(&self) -> Mode {
-        *self.mode.lock().unwrap()
+        self.mode.get()
     }
     fn set(&self, mode: Mode) {
-        *self.mode.lock().unwrap() = mode;
+        self.mode.with(|state| *state = mode);
     }
     fn logins(&self) -> usize {
         self.logins.load(Ordering::SeqCst)
@@ -195,9 +196,7 @@ impl Fake {
 async fn login(State(fake): State<Shared>, Json(body): Json<Value>) -> Response {
     fake.logins.fetch_add(1, Ordering::SeqCst);
     fake.jwts
-        .lock()
-        .unwrap()
-        .push(body["jwt"].as_str().unwrap_or_default().to_owned());
+        .with(|state| state.push(body["jwt"].as_str().unwrap_or_default().to_owned()));
     if body["role"] != AUTH_ROLE {
         return StatusCode::BAD_REQUEST.into_response();
     }
@@ -229,16 +228,16 @@ async fn sign(State(fake): State<Shared>, headers: HeaderMap, Json(body): Json<V
         Mode::Garbage => return (StatusCode::OK, "<html>not json</html>").into_response(),
         _ => {}
     }
-    fake.sign_bodies.lock().unwrap().push(body.clone());
+    fake.sign_bodies.with(|state| state.push(body.clone()));
     let csr = CertificateSigningRequestParams::from_pem(body["csr"].as_str().unwrap()).unwrap();
     fake.csr_keys
-        .lock()
-        .unwrap()
-        .push(csr.public_key.der_bytes().to_vec());
-    fake.csr_names.lock().unwrap().push((
-        csr.params.subject_alt_names.len(),
-        csr.params.distinguished_name.iter().count(),
-    ));
+        .with(|state| state.push(csr.public_key.der_bytes().to_vec()));
+    fake.csr_names.with(|state| {
+        state.push((
+            csr.params.subject_alt_names.len(),
+            csr.params.distinguished_name.iter().count(),
+        ))
+    });
 
     let now = fake.clock.now();
     let ttl: u64 = body["ttl"]
@@ -325,7 +324,7 @@ async fn sign(State(fake): State<Shared>, headers: HeaderMap, Json(body): Json<V
             .signed_by(&csr.public_key, &fake.authority.issuer)
             .unwrap()
     };
-    fake.leaves.lock().unwrap().push(leaf.der().to_vec());
+    fake.leaves.with(|state| state.push(leaf.der().to_vec()));
 
     let mut chain = vec![fake.authority.inter_pem.clone()];
     if fake.always_send_root.load(Ordering::SeqCst) || body["remove_roots_from_chain"] != true {
@@ -380,7 +379,7 @@ async fn start_with(tweak: impl FnOnce(&mut OpenBaoPkiConfig)) -> Harness {
     let fake = Arc::new(Fake {
         authority: authority(now),
         clock: clock.clone(),
-        mode: Mutex::new(Mode::Ok),
+        mode: Cell::new(Mode::Ok),
         logins: AtomicUsize::new(0),
         signs: AtomicUsize::new(0),
         serial: AtomicU64::new(0),
@@ -389,11 +388,11 @@ async fn start_with(tweak: impl FnOnce(&mut OpenBaoPkiConfig)) -> Harness {
         advance_during_sign_secs: AtomicU64::new(0),
         extra_chain: AtomicUsize::new(0),
         null_chain: AtomicBool::new(false),
-        jwts: Mutex::new(Vec::new()),
-        sign_bodies: Mutex::new(Vec::new()),
-        csr_keys: Mutex::new(Vec::new()),
-        csr_names: Mutex::new(Vec::new()),
-        leaves: Mutex::new(Vec::new()),
+        jwts: Cell::new(Vec::new()),
+        sign_bodies: Cell::new(Vec::new()),
+        csr_keys: Cell::new(Vec::new()),
+        csr_names: Cell::new(Vec::new()),
+        leaves: Cell::new(Vec::new()),
     });
     let app = Router::new()
         .route("/v1/auth/kubernetes/login", post(login))
@@ -438,11 +437,11 @@ async fn a_leaf_is_issued_for_our_key_with_our_id_and_the_chain_without_the_root
     // One login with the pod's token, one signing, nothing more.
     assert_eq!(h.fake.logins(), 1);
     assert_eq!(h.fake.signs(), 1);
-    assert_eq!(*h.fake.jwts.lock().unwrap(), [SA_JWT]);
+    assert_eq!(h.fake.jwts.get(), [SA_JWT]);
 
     // The request: no names and no subject in the CSR; the id, the life and the format in the body.
-    assert_eq!(*h.fake.csr_names.lock().unwrap(), [(0, 0)]);
-    let body = h.fake.sign_bodies.lock().unwrap()[0].clone();
+    assert_eq!(h.fake.csr_names.get(), [(0, 0)]);
+    let body = h.fake.sign_bodies.with(|state| state[0].clone());
     assert_eq!(body["uri_sans"], SPIFFE);
     assert_eq!(body["ttl"], "86400s");
     assert_eq!(body["format"], "pem");
@@ -457,10 +456,10 @@ async fn a_leaf_is_issued_for_our_key_with_our_id_and_the_chain_without_the_root
     // The key is the one the CSR was made with.
     assert_eq!(
         public_point(cert.expose_key_pkcs8()),
-        h.fake.csr_keys.lock().unwrap()[0]
+        h.fake.csr_keys.with(|state| state[0].clone())
     );
     // The chain is the leaf and its intermediate, and no root.
-    let leaf = h.fake.leaves.lock().unwrap()[0].clone();
+    let leaf = h.fake.leaves.with(|state| state[0].clone());
     assert_eq!(cert.chain_der(), [leaf, h.fake.authority.inter_der.clone()]);
     assert!(!cert.chain_der().contains(&h.fake.authority.root_der));
     // The serial and the end of validity are the leaf's own.
@@ -502,7 +501,7 @@ async fn it_is_renewed_inside_the_margin_with_a_new_serial_and_a_new_key() {
     assert_ne!(second.serial(), first.serial());
     assert_eq!(h.fake.signs(), 2);
     // A fresh key each time: the two requests carry different keys, and each leaf is for its own.
-    let keys = h.fake.csr_keys.lock().unwrap().clone();
+    let keys = h.fake.csr_keys.with(|state| state.clone());
     assert_ne!(keys[0], keys[1]);
     assert_eq!(public_point(second.expose_key_pkcs8()), keys[1]);
     assert_ne!(first.expose_key_pkcs8(), second.expose_key_pkcs8());
@@ -677,10 +676,7 @@ async fn the_token_file_is_read_again_at_each_login() {
     std::fs::write(&h.token_file, "SENTINEL-SA-JWT-ROTATED").unwrap();
     h.clock.advance(secs(16 * 3600));
     h.adapter.current().await.unwrap();
-    assert_eq!(
-        *h.fake.jwts.lock().unwrap(),
-        [SA_JWT, "SENTINEL-SA-JWT-ROTATED"]
-    );
+    assert_eq!(h.fake.jwts.get(), [SA_JWT, "SENTINEL-SA-JWT-ROTATED"]);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -689,10 +685,10 @@ async fn nothing_secret_is_in_a_debug_an_error_or_a_log() {
     use tracing_subscriber::fmt::MakeWriter;
 
     #[derive(Clone, Default)]
-    struct Capture(Arc<Mutex<Vec<u8>>>);
+    struct Capture(Arc<Cell<Vec<u8>>>);
     impl Write for Capture {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
+            self.0.with(|state| state.extend_from_slice(buf));
             Ok(buf.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -747,7 +743,7 @@ async fn nothing_secret_is_in_a_debug_an_error_or_a_log() {
         shown.push(failure.to_string());
         shown.push(format!("{failure:?}"));
     }
-    let logs = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+    let logs = String::from_utf8(capture.0.with(|state| state.clone())).unwrap();
     assert!(
         logs.contains("the platform client certificate is issued"),
         "the log under test is empty: {logs}"
@@ -943,11 +939,11 @@ async fn a_leaf_that_lapses_during_a_failed_renewal_is_not_served() {
 }
 
 /// A clock a test sets, backwards too.
-struct StepClock(Mutex<Timestamp>);
+struct StepClock(Cell<Timestamp>);
 
 impl Clock for StepClock {
     fn now(&self) -> Timestamp {
-        *self.0.lock().unwrap()
+        self.0.get()
     }
 }
 
@@ -956,7 +952,7 @@ async fn a_clock_that_steps_back_does_not_stretch_the_pause() {
     let h = start().await;
     h.fake.set(Mode::SignDown);
     let t0: Timestamp = START.parse().unwrap();
-    let clock = Arc::new(StepClock(Mutex::new(t0)));
+    let clock = Arc::new(StepClock(Cell::new(t0)));
     let mut config =
         OpenBaoPkiConfig::new(h.address.clone(), AUTH_ROLE, PKI_MOUNT, PKI_ROLE, SPIFFE);
     config.service_account_token_file = h.token_file.clone();
@@ -966,12 +962,16 @@ async fn a_clock_that_steps_back_does_not_stretch_the_pause() {
     assert_eq!(adapter.current().await.unwrap_err(), error);
     assert_eq!(h.fake.logins(), 1);
     // A little later, inside the pause: not asked.
-    *clock.0.lock().unwrap() = t0.checked_add(secs(10)).unwrap();
+    clock
+        .0
+        .with(|state| *state = t0.checked_add(secs(10)).unwrap());
     assert_eq!(adapter.current().await.unwrap_err(), error);
     assert_eq!(h.fake.logins(), 1);
     // The wall clock steps back an hour: the pause would be an hour and thirty seconds from now,
     // which is longer than any pause, so it is not waited for.
-    *clock.0.lock().unwrap() = t0.checked_sub(secs(3_600)).unwrap();
+    clock
+        .0
+        .with(|state| *state = t0.checked_sub(secs(3_600)).unwrap());
     assert_eq!(adapter.current().await.unwrap_err(), error);
     assert_eq!(
         h.fake.logins(),
@@ -1005,7 +1005,7 @@ async fn a_null_chain_falls_back_to_the_issuing_ca() {
     assert_eq!(
         cert.chain_der(),
         [
-            h.fake.leaves.lock().unwrap()[0].clone(),
+            h.fake.leaves.with(|state| state[0].clone()),
             h.fake.authority.inter_der.clone()
         ]
     );

@@ -254,6 +254,7 @@ secret variable of today stands for a reference to itself: `ORCH_MODEL_API_KEY` 
 | `server.internal.listen` | socket address, `0.0.0.0:8081`; never `server.listen` on a port that is not 0 (exit 78 naming the key), **and a loopback address under `auth.mode: internal`** (exit 78 naming the key: a mode whose premise is "the loopback only" serves no run-routes port a network reaches) | — | now; [ADR 0084](../decisions/0084-the-run-lease-the-broker-binds-a-run-and-lends-its-model-credential.md), card ANR-578; the loopback rule 2026-11-29. The **internal listener** of the credential broker's run routes, below. Absent: no second listener |
 | `server.internal.token` | **secret**, required, at least 32 bytes | — | now. The orchestrator's own bearer on the run routes: `POST /internal/runs` and `DELETE /internal/runs/{run}` |
 | `server.internal.agents` | map from an agent id (`a-z`, `0-9`, `-`, at most 63) to a **secret**, at least 32 bytes each; none | — | now. Each agent's bearer on the internal listener, so an agent is told apart and refused: binding or unbinding is `403`, and it may not read a run's lease, its own run included (ADR 0084 decision 2, amended 2026-11-24). No two callers may share a token (exit 78 naming the second key) |
+| `server.internal.injector` | **secret**, at least 32 bytes, not another caller's token; none | — | now; [ADR 0084](../decisions/0084-the-run-lease-the-broker-binds-a-run-and-lends-its-model-credential.md) decision 2, amended 2026-11-30. The model-credential injector's bearer on the run routes: the one caller besides the orchestrator and the run's own agent of `GET /internal/runs/{run}/lease`, and it may do nothing else. It needs no particular `auth.jwt.userClaim`: the lease carries the account id of the run's person as the file's claim gives it. Absent: no injector may ask, and its every lookup is a `401` |
 | `server.internal.meter` | **secret**, at least 32 bytes, not another caller's token; none | — | now; [ADR 0108](../decisions/0108-a-run-is-charged-to-the-identity-providers-sub-and-an-ended-run-is-still-answered-to-the-meter.md), card ANR-1099. The operator's pod-minute meter's bearer on the run routes: the one caller of `GET /internal/runs/{run}/account`. **Refused (exit 78 naming this key) unless `auth.mode` is `jwt` and `auth.jwt.userClaim` is `sub`**: the meter is answered the person's `UserId` under the identity provider's `sub` (trimmed and lower-cased), never an e-mail address. Absent: nobody may ask |
 | `server.environment` | `development` \| `production`, `development` | — (plan 10 §3.4 called it `ORCH_ENV`; it is a key, not a variable) | now. A `production` process refuses `auth.mode: proxy_header`, and an `http://` `auth.jwt.issuer`, or a `jwksUrl` over `http://` that is not a cluster-local name ([Authentication](#authentication)) |
 | `log.format` | `json` \| `text`, `json` | `LOG_FORMAT` | now |
@@ -460,7 +461,7 @@ with the same member names as an agent entry's `gate` in the agents file, plus t
 | `auth.roles.<role>.agents` | list of agent ids and/or `"*"`, `["*"]`; only with a role that holds `agent.read` or `agent.invoke`; not empty | — | now (S15) |
 | `auth.roles.<role>.maxTier` | `plan` \| `edits` \| `auto` \| `bypass`; none (the default): no cap. The highest [access tier](access-tier-v1.md#8-roles-and-the-web) a person with this role may pick for a message ([ADR 0061](../decisions/0061-the-person-picks-an-access-tier-for-each-message-the-agent-keeps-to-it.md)): a **ceiling, not a permission** (it is not in `permissions`), and only with a role that holds `agent.invoke` (otherwise exit 78 naming the key: it would do nothing). A value outside the four is exit 78 naming the key. For an agent, a person with several roles has the highest cap of the roles that let them invoke **it**, and one of those roles without a cap leaves them none. A message that names no tier is sent under the highest tier of the agent not above the lower of its default and the cap | — | now (ADR 0061) |
 | `auth.roles.<role>.limits` | `{ runsAtOnce?, messagesPerMinute?, webhookJobsPerMinute?, tokensPerPeriod?, modelCallsInFlight?, admissionWaitSecs? }` ([ADR 0081](../decisions/0081-limits-per-person-before-a-run-starts.md)): what one person with this role may use at a time. Absent or `{}`: the defaults below. An unknown key, a text, a fraction, zero or a negative number is exit 78 naming the key. **`messagesPerMinute`, `tokensPerPeriod`, `runsAtOnce` and `admissionWaitSecs` are read**: a message over the first is a 429 before anything is written, a message past the allowance is a 403, and a job that starts for a person at `runsAtOnce` waits `admissionWaitSecs` and then parks with a 429 (nothing written, the job never fails). The other keys are parsing only. **`runsAtOnce` acts only when the role declares this block**: a role without one enforces nothing | defaults below | now (ADR 0081; `runsAtOnce` and `admissionWaitSecs` 2026-11-29) |
-| `auth.roles.<role>.limits.runsAtOnce` | the person's jobs that have not finished (queued, working or waiting for an ask); at least 1. A message that starts a job (a message or a Stop & send that starts the thread's next job) is admitted with its commit under the person's lock (`ThreadStore::admit_commit`); with no room it **waits** up to `admissionWaitSecs` and then **parks**: **429** `code: over_limit` with `limit: runs_at_once`, `inUse`, `max` and `Retry-After`, and **nothing is written** (the job never fails; the same message sent again once a slot frees resumes it at the same step). A person under the limit is unchanged; a retry whose idempotency key is recorded is not counted. A brand-new thread's first message is not admitted yet (the port has no admitted `create_thread`) | `4` | now (ADR 0081, 2026-11-29) |
+| `auth.roles.<role>.limits.runsAtOnce` | the person's jobs that have not finished (queued, working or waiting for an ask); at least 1. A message that starts a job (a message or a Stop & send that starts the thread's next job) is admitted with its commit under the person's lock (`ThreadStore::admit_commit`); with no room it **waits** up to `admissionWaitSecs` and then **parks**: **429** `code: over_limit` with `limit: runs_at_once`, `inUse`, `max` and `Retry-After`, and **nothing is written** (the job never fails; the same message sent again once a slot frees resumes it at the same step). A person under the limit is unchanged; a retry whose idempotency key is recorded is not counted. A brand-new thread's first message is admitted the same way, in the transaction that creates the thread (`ThreadStore::admit_create_thread`, ANR-1650): with no room it waits and parks exactly as a later message does, and no thread is written | `4` | now (ADR 0081, 2026-11-29) |
 | `auth.roles.<role>.limits.messagesPerMinute` | the person's messages in the last minute; at least 1. A message over it is refused before anything is written: **429**, `Retry-After` (the seconds until the oldest message of the minute leaves it), and `code: over_limit` with `limit`, `inUse` and `max`. Counted from the thread log (the person's `user_message` events of the last minute), so every replica counts the same. A fork's first message counts; a card action does not | none | now (ADR 0081, the messages slice) |
 | `auth.roles.<role>.limits.webhookJobsPerMinute` | the jobs a webhook source starts in the last minute; at least 1 | none | now (ADR 0081, parsing only) |
 | `auth.roles.<role>.limits.tokensPerPeriod` | the person's tokens in the period, from the usage ledger ([ADR 0065](../decisions/0065-a-usage-ledger-per-person.md)); at least 1. No allowance by default in the open source: a deployment that wants one sets it per role. The period is the UTC calendar month of the ledger. A person who has used it is refused before a message, a new thread or a fork with a new message reaches an agent: **403** with `code: allowance_spent`, naming the limit and the tokens used. With several roles the highest allowance of the roles that hold `agent.invoke` counts, and one of them without an allowance lifts it | none | now (ADR 0081) |
@@ -511,8 +512,8 @@ A key is 64 hexadecimal characters (32 random bytes: `openssl rand -hex 32`; 64 
 A person's own agents on the platform (the `AgentProvisioner` port). **Absent is off**: nothing changes, and
 `--print-config` prints nothing of it.
 
-**On the message path** (ANR-806): with the section, a person's message to the agent the deployment calls `coder`,
-`workspace` or `factory` (its id or one of its aliases, and a kind listed in `kinds`) first asks the platform for **the
+**On the message path** (ANR-806): with the section, a person's message to the agent the deployment calls `coder`
+(its id or one of its aliases, and a kind listed in `kinds`) first asks the platform for **the
 person's own agent** of that kind, `<kind>-<owner>`, where `<owner>` is 24 hex digits of the SHA-256 of the person's user id. The agent
 is made when there is none (a first message), resumed when it is suspended, and waited for until it is `ready`; only then is
 the message written and **sent to that agent** (the registry lists it under `<kind>-<owner>`; the thread's target stays the configured agent). Two messages at once make one agent. The wait ends at `readyTimeoutSecs`: the person gets a
@@ -539,7 +540,7 @@ message resumes it, and nothing in the orchestrator's application suspends an ag
 | Key | Meaning |
 |---|---|
 | `url` | The Platform API's base URL: `http` or `https`, a host, no user name or password. |
-| `kinds` | The kinds made for each person: `coder`, `workspace`, `factory`, each once, at least one. The shared chat agent is never provisioned. |
+| `kinds` | The kinds made for each person: `coder` (the only kind: `workspace` and `factory` were removed 2026-11-30), listed once. The shared chat agent is never provisioned. |
 | `forms.<kind>` | The agent form of each kind in `kinds` (the platform's form without `name`, `owner`, `account` and `suspend`, which the orchestrator sets). One per kind, and none for a kind that is not listed. |
 | `credentials` | What the orchestrator presents. Two types. `dev-oidc`, the OAuth `client_credentials` grant for the local stack's `mock-oidc`: `tokenUrl`, `clientId`, `clientSecret` (a `{ env }` or `{ file }` reference), and optionally `user`, `audience`, `roles` (the token must carry `platform:agents.own`); a development adapter. `openbao-pki`, **the orchestrator's workload certificate** (ANR-809, [ADR 0110](../decisions/0110-the-orchestrator-presents-its-workload-certificate-to-the-platform.md)), presented on the TLS connection with no `Authorization` header: see below. |
 | `credentials.address` | `openbao-pki`, required. OpenBao: an `https` URL with a host and no user name, password, query or fragment. The pod's service-account token goes to it. |
@@ -552,6 +553,8 @@ message resumes it, and nothing in the orchestrator's application suspends an ag
 | `credentials.ttlSecs` | `openbao-pki`, 60 to 604800 (default 86400). The life asked of each certificate; with no revocation list, a certificate's life is its revocation window. The role's `max_ttl` may cut it. |
 | `credentials.renewalMarginSecs` | `openbao-pki`, 1 to 604799 (default 28800), **less than `ttlSecs`**. A certificate is renewed, with a new key, once it has this long left. |
 | `credentials.serverCaFile` | `openbao-pki`, none. A file of PEM certificates the platform's listener is checked against, besides the system's roots. |
+
+In the Helm chart the pod has no service-account token of its own. The chart mounts a projected one and sets `credentials.serviceAccountTokenFile` to it. It also mounts `caFile` and `serverCaFile` from `orchestrator.provisioner.caBundles` ([chart README](../../deploy/chart/README.md)).
 | `requestTimeoutSecs` | One request to the platform, 1 to 60 (default 5). |
 | `readyTimeoutSecs` | How long to wait for a made or resumed agent to be ready, 1 to 600 (default 120). **The bound of a person's message path**: the application gives up at it (and, as a backstop for an adapter that does not, 10 s later), with the 503 above; it is not the dispatch's timeout. It also bounds how long a routed row waits for its agent in the dispatcher. |
 
@@ -733,15 +736,24 @@ application, the API and the log hold only the part that is not secret. Replaces
 | `toolServers[].signing.audience` | 1 to 256 bytes of one line, required with `signing`. The name the tool server calls itself: the `aud` of every signed request, compared by exact string equality. By convention the URL of its MCP endpoint | — | now |
 | `toolServers[].signing.ttlSecs` | 1 to 60, `30`. How long a signed request lives (`exp - iat`). The contract allows 60 seconds at most, and a tool server refuses an object that lives longer | — | now |
 
-A server's `signing.key` is a secret of the contract too, by the same rules (a reference, resolved at startup, printed by `--print-config` as the
-reference): **the nineteenth in the schema**, counting the ones that later changes added (the run routes'
-`server.internal.token` and `server.internal.agents`, ADR 0084; `secrets.openbao.token` is the twentieth, `server.internal.meter`, ADR 0108, the twenty-first, and `promptStatement.static.key`, ADR 0087, the twenty-second); the list the test
-`the_secrets_are_the_twenty_two_the_contract_names` keeps is the authority. A server's `bearer` and each of its `headers` are two of the **fourteen** secrets of the contract (the ten of ADR 0032, the
-two here and the two of `sharing`): a reference, resolved at startup, with an error that names the key and the variable or path and never a value, and
-printed by `--print-config` as the reference. The public part of each server (`id`, `name`, `description`, `icon`, `tools`,
-`agents`, the timeout) is what reaches the application; `GET /api/tool-servers` shows the first four and `agents`, never the
-URL, a header or a credential. A server the deployment stops listing stays attached to the threads that have it (the thread keeps
-its attachments); it is no longer told to their agents, and a person can detach it.
+A server's `signing.key` is a secret of the contract too, by the same rules.
+It is a reference, resolved at startup, and `--print-config` prints it as the reference.
+It is **the nineteenth in the schema**, counting the ones that later changes added:
+
+* the run routes' `server.internal.token` and `server.internal.agents` (ADR 0084);
+* `secrets.openbao.token`, the twentieth;
+* `server.internal.meter` (ADR 0108), the twenty-first;
+* `promptStatement.static.key` (ADR 0087), the twenty-second;
+* `server.internal.injector` (ADR 0084, amended 2026-11-30), the twenty-third.
+
+The test `the_secrets_are_the_twenty_three_the_contract_names` keeps the list, and it is the authority.
+A server's `bearer` and each of its `headers` are two of the **fourteen** secrets of the contract.
+They are the ten of ADR 0032, the two here and the two of `sharing`.
+Each is a reference, resolved at startup. An error names the key and the variable or path, never a value. `--print-config` prints the reference.
+The public part of each server is what reaches the application: `id`, `name`, `description`, `icon`, `tools`, `agents` and the timeout.
+`GET /api/tool-servers` shows the first four and `agents`, never the URL, a header or a credential.
+A server the deployment stops listing stays attached to the threads that have it, and the thread keeps its attachments.
+Their agents are no longer told of it, and a person can detach it.
 
 ### Authentication
 

@@ -719,6 +719,7 @@ async fn run_routes(
         addr = %listener.local_addr().context("internal listener address")?,
         agents = settings.agent_tokens.len(),
         meter = settings.meter_token.is_some(),
+        injector = settings.injector_token.is_some(),
         "the run routes listen"
     );
     let tokens = run_route_tokens(settings);
@@ -731,16 +732,21 @@ async fn run_routes(
     Ok(Some((listener, router)))
 }
 
-/// Who may call the run routes: the orchestrator, each agent and, when the deployment runs the
-/// operator's meter, the meter (ADR 0108; the configuration only reads its token under
-/// `auth.jwt.userClaim: sub`). The injector's token has no key in the configuration yet, so no
-/// caller presents as `RunCaller::Injector` today: the lease is the orchestrator's until it has.
+/// Who may call the run routes: the orchestrator, each agent, when the deployment runs the
+/// model-credential injector, the injector (`server.internal.injector`, ADR 0084 decision 2), and,
+/// when it runs the operator's meter, the meter (ADR 0108; the configuration only reads its token
+/// under `auth.jwt.userClaim: sub`). Without the injector's token no caller presents as
+/// `RunCaller::Injector` and its every lease lookup is a `401`.
 fn run_route_tokens(settings: &crate::config::InternalSettings) -> SharedTokens {
     let agents = settings
         .agent_tokens
         .iter()
         .map(|(agent, token)| (token.expose_secret().to_owned(), agent.clone()));
     let tokens = SharedTokens::new(settings.orchestrator_token.expose_secret(), agents);
+    let tokens = match &settings.injector_token {
+        Some(injector) => tokens.with_injector(injector.expose_secret()),
+        None => tokens,
+    };
     match &settings.meter_token {
         Some(meter) => tokens.with_meter(meter.expose_secret()),
         None => tokens,
@@ -1118,6 +1124,10 @@ mod tests {
     use crate::config::InternalSettings;
 
     fn settings(meter: Option<&str>) -> InternalSettings {
+        settings_with(meter, None)
+    }
+
+    fn settings_with(meter: Option<&str>, injector: Option<&str>) -> InternalSettings {
         InternalSettings {
             listen: "127.0.0.1:0".parse().unwrap(),
             orchestrator_token: SecretString::from("orchestrator-token".to_owned()),
@@ -1126,6 +1136,7 @@ mod tests {
                 SecretString::from("coder-token".to_owned()),
             )]),
             meter_token: meter.map(|token| SecretString::from(token.to_owned())),
+            injector_token: injector.map(|token| SecretString::from(token.to_owned())),
         }
     }
 
@@ -1154,6 +1165,29 @@ mod tests {
             Some(RunCaller::Agent(AgentId::new("coder")))
         );
         assert_eq!(tokens.caller(&bearer("other")), None);
+    }
+
+    #[test]
+    fn the_configured_injector_token_is_the_injector_and_nobody_else() {
+        let tokens = run_route_tokens(&settings_with(Some("meter-token"), Some("injector-token")));
+        assert_eq!(
+            tokens.caller(&bearer("injector-token")),
+            Some(RunCaller::Injector)
+        );
+        assert_eq!(
+            tokens.caller(&bearer("meter-token")),
+            Some(RunCaller::Meter)
+        );
+        assert_eq!(
+            tokens.caller(&bearer("coder-token")),
+            Some(RunCaller::Agent(AgentId::new("coder")))
+        );
+    }
+
+    #[test]
+    fn without_an_injector_token_nobody_is_the_injector() {
+        let tokens = run_route_tokens(&settings(None));
+        assert_eq!(tokens.caller(&bearer("injector-token")), None);
     }
 
     #[test]

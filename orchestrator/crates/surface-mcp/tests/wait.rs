@@ -6,7 +6,8 @@
 //! waiting on the sink, not on the clock.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
-use std::sync::{Arc, Mutex};
+use orch_cell::Cell;
+use std::sync::Arc;
 use std::time::Duration;
 
 use orch_app::{AgentDirectory, AgentEntry, App, AppConfig, AppError, Inbound, NewThread};
@@ -30,27 +31,25 @@ const NO_POLL: Duration = Duration::from_secs(86_400);
 /// The notifications a call sent, as `(counter, message)`, with a way to wait for the n-th.
 #[derive(Clone, Default)]
 struct Recorder {
-    sent: Arc<Mutex<Vec<(u64, String)>>>,
+    sent: Arc<Cell<Vec<(u64, String)>>>,
     changed: Arc<Notify>,
     /// The counter after which the client is "gone" (`send` answers false).
-    hang_up_after: Arc<Mutex<Option<u64>>>,
+    hang_up_after: Arc<Cell<Option<u64>>>,
 }
 
 impl ProgressSink for Recorder {
     async fn send(&self, progress: u64, message: String) -> bool {
-        self.sent.lock().unwrap().push((progress, message));
+        self.sent.with(|state| state.push((progress, message)));
         self.changed.notify_waiters();
         !self
             .hang_up_after
-            .lock()
-            .unwrap()
-            .is_some_and(|after| progress >= after)
+            .with(|state| state.is_some_and(|after| progress >= after))
     }
 }
 
 impl Recorder {
     fn all(&self) -> Vec<(u64, String)> {
-        self.sent.lock().unwrap().clone()
+        self.sent.with(|state| state.clone())
     }
 
     /// The `seq` each event notification names (`#7 ...`), heartbeats left out.
@@ -68,7 +67,7 @@ impl Recorder {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if self.sent.lock().unwrap().len() >= n {
+            if self.sent.with(|state| state.len()) >= n {
                 return;
             }
             changed.await;
@@ -580,7 +579,7 @@ async fn a_client_that_goes_away_ends_the_call() {
 
     // Its notifications fail: the transport is closed.
     let closed = Recorder::default();
-    *closed.hang_up_after.lock().unwrap() = Some(1);
+    closed.hang_up_after.with(|state| *state = Some(1));
     let call = spawn_wait(
         &app,
         id,

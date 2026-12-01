@@ -1,0 +1,368 @@
+---
+# Source: another-agentic-system/templates/injector.yaml
+# Who may call the injector, in the bridge mode `anonymous` (ADR 0101, amended 2026-11-30; adam-rs's ADR 0067 does the same):
+# the AuthConfig above asks no token, so the network is the identity. Only the agents' namespace (and pods, when
+# `injector.agentIdentity.anonymous.matchLabels` is set) reach the Envoy proxy pods of the injector's Gateway, on the
+# listener's container port (Envoy Gateway adds 10000 to a listener port below 1024: 80 is 10080). Every other ingress to
+# those pods, metrics included, is closed by this policy. It needs a CNI that enforces NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: another-agentic-injector-agents
+  namespace: "envoy-gateway-system"
+  labels:
+    app.kubernetes.io/name: another-agentic-system
+    app.kubernetes.io/instance: another-agentic-system
+    app.kubernetes.io/component: injector
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: another-agentic-system
+spec:
+  podSelector:
+    matchLabels:
+      gateway.envoyproxy.io/owning-gateway-name: "another-agentic-injector"
+      gateway.envoyproxy.io/owning-gateway-namespace: "another-agentic-system"
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: "agents"
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: adam
+      ports:
+        - protocol: TCP
+          port: 10080
+
+---
+# Source: another-agentic-system/templates/injector.yaml
+# Agent Router generates an HTTPRoute named after this object; the SecurityPolicy below targets that generated route.
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: AIGatewayRoute
+metadata:
+  name: another-agentic-injector
+  labels:
+    app.kubernetes.io/name: another-agentic-system
+    app.kubernetes.io/instance: another-agentic-system
+    app.kubernetes.io/component: injector
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: another-agentic-system
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: another-agentic-injector
+  rules:
+    - matches:
+        - headers:
+            - type: Exact
+              name: x-ai-eg-model
+              value: "injector-model"
+      backendRefs:
+        - name: another-agentic-injector-model
+
+---
+# Source: another-agentic-system/templates/injector.yaml
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: AIServiceBackend
+metadata:
+  name: another-agentic-injector-model
+  labels:
+    app.kubernetes.io/name: another-agentic-system
+    app.kubernetes.io/instance: another-agentic-system
+    app.kubernetes.io/component: injector
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: another-agentic-system
+spec:
+  schema:
+    name: OpenAI
+  backendRef:
+    name: another-agentic-injector-upstream
+    kind: Backend
+    group: gateway.envoyproxy.io
+
+---
+# Source: another-agentic-system/templates/injector.yaml
+# The injector's contract, and the only place the model credential and the caller's account are decided:
+#  1. identify the agent: a TokenReview of its service-account token (`agentIdentity.mode: tokenReview`), or, in the
+#     bridge mode `anonymous`, nobody: the NetworkPolicy at the end of this file admits only the agents' pods;
+#  2. ask the broker's run-lease route for the run named by `X-Run-Id`, with the injector's own token;
+#  3. cache that answer per run for at most the lease;
+#  4. (only with `injector.budget.url`) read the person's balance from the ledger's budget read, with the lease's account id and the injector's own
+#     secret — a READ, never a debit (ADR 0084 decision 7);
+#  5. add `Authorization`, the account header (`injector.accountHeader`, `x-account-id` by default) and, with a budget,
+#     `x-budget-remaining` upstream only. Envoy Gateway applies the
+#     ok_response headers and replaces a client-sent header of the same name (verified 2026-11-24: exactly one header
+#     at the upstream), so a client cannot choose its own balance either;
+#  6. deny when the lease carries no token or no account id, or when the balance could not be read. A refused lookup
+#     (the broker's 410/404) leaves the metadata unset and Authorino still applies the ok_response headers, so without
+#     these rules the gateway receives `Authorization: Bearer` (an empty token) — unusable, but still a header — or an
+#     empty `x-account-id`. Denied, a run with no usable lease reaches no gateway at all (ANR-662, ANR-667; verified
+#     2026-11-24/25 in dev/agent-router-spike/).
+#  7. a balance that is spent (zero or negative) is refused with 402 by the EnvoyExtensionPolicy below, not here:
+#     Authorino v0.26.4's denial status is one code per phase (`response.unauthorized.code`), so a 402 here would make
+#     every refused lease a 402 as well (ANR-669; verified 2026-11-25 in dev/agent-router-spike/).
+#
+# Spike result (ANR-662, 2026-11-24): it works. An ok_response header from Authorino reaches the WireMock gateway
+# through Agent Router, so the injector stays these objects and needs no service of our own behind the port.
+#
+# `x-account-id` is the lease's `accountId`: the person's `sub`, an `AccountId` of the closed alphabet
+# `[A-Za-z0-9._:/-]{1,128}` (ADR 0108; the orchestrator's `UserId`, trimmed and lower-cased, never an e-mail address),
+# never a provider account and never the client's own claim. Like the token it is a selector, so the client cannot
+# choose it.
+#
+# `plain.expression`/`selector`, never `plain.value`: Authorino v0.26.4 emits a static `plain.value` as a Go struct
+# dump rather than a string (verified 2026-11-24). The lease token is bare, so the scheme is prepended here.
+#
+# `hosts: ["*"]` because this Authorino instance is dedicated to this route and Envoy forwards the client's Host;
+# the route is ClusterIP and the SecurityPolicy is scoped to its generated HTTPRoute.
+apiVersion: authorino.kuadrant.io/v1beta3
+kind: AuthConfig
+metadata:
+  name: another-agentic-injector
+  labels:
+    app.kubernetes.io/name: another-agentic-system
+    app.kubernetes.io/instance: another-agentic-system
+    app.kubernetes.io/component: injector
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: another-agentic-system
+    agentic.vymalo.com/authorino: "another-agentic-authorino"
+spec:
+  hosts:
+    - "*"
+  authentication:
+    "agent":
+      # `agentIdentity.mode: anonymous` (the bridge of ADR 0101, amended 2026-11-30): the caller is who the NetworkPolicy
+      # below lets reach the injector's Envoy, as adam-rs's ADR 0067 does. adam's `MODEL_AUTH=injector` sends `X-Run-Id`
+      # and no `Authorization`, so there is no token to review; the run id alone names the lease.
+      anonymous: {}
+  metadata:
+    "lease":
+      # A request without a run id is denied below; do not call the broker with an empty run.
+      when:
+        - selector: request.headers.x-run-id
+          operator: neq
+          value: ""
+      http:
+        url: "http://another-agentic-orchestrator.another-agentic-system.svc:8081/internal/runs/{request.headers.x-run-id}/lease"
+        method: GET
+        headers:
+          Accept:
+            value: application/json
+        # The injector's own token, presented as `Authorization: Bearer <token>` (the default credentials placeholder).
+        sharedSecretRef:
+          name: another-agentic-injector-broker
+          key: token
+      cache:
+        key:
+          selector: request.headers.x-run-id
+        ttl: 30
+  authorization:
+    "run-id":
+      patternMatching:
+        patterns:
+          - selector: request.headers.x-run-id
+            operator: neq
+            value: ""
+    # A refused lookup leaves the metadata unset, and Authorino still applies the ok_response headers above: without
+    # these rules the upstream receives `Authorization: Bearer` with an empty token or an empty `x-account-id`.
+    # Deny, so a lease with no token and no account id means no call.
+    "lease":
+      patternMatching:
+        patterns:
+          - selector: auth.metadata.lease.token
+            operator: neq
+            value: ""
+    "account-id":
+      patternMatching:
+        patterns:
+          - selector: auth.metadata.lease.accountId
+            operator: neq
+            value: ""
+  response:
+    success:
+      headers:
+        "Authorization":
+          plain:
+            selector: "Bearer {auth.metadata.lease.token}"
+        "x-injected-account":
+          plain:
+            selector: "{auth.metadata.lease.accountId}"
+
+---
+# Source: another-agentic-system/templates/injector.yaml
+# The external authorizer. Plaintext gRPC on the internal hop: Envoy Gateway v1.10's `extAuth.grpc` has no TLS
+# field (verified 2026-11-24 on v1.10.0); TLS here is a later item of S9.
+apiVersion: operator.authorino.kuadrant.io/v1beta1
+kind: Authorino
+metadata:
+  name: another-agentic-authorino
+  labels:
+    app.kubernetes.io/name: another-agentic-system
+    app.kubernetes.io/instance: another-agentic-system
+    app.kubernetes.io/component: injector
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: another-agentic-system
+spec:
+  replicas: 1
+  # This instance reads the AuthConfigs that carry this label and no others, so it cannot load another instance's
+  # (which would answer a host it was never meant to) and, with the label selector set on the others, they cannot load
+  # this one's. An instance with no selector reads every AuthConfig of the cluster: set one on each other instance.
+  authConfigLabelSelectors: "agentic.vymalo.com/authorino=another-agentic-authorino"
+  listener:
+    tls:
+      enabled: false
+  oidcServer:
+    port: 8083
+    tls:
+      enabled: false
+
+---
+# Source: another-agentic-system/templates/injector.yaml
+# The upstream model endpoint. Its path is unused: the agent sends the OpenAI path, and only the host and port are
+# taken from `injector.upstream.url`.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: another-agentic-injector-upstream
+  labels:
+    app.kubernetes.io/name: another-agentic-system
+    app.kubernetes.io/instance: another-agentic-system
+    app.kubernetes.io/component: injector
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: another-agentic-system
+spec:
+  endpoints:
+    - fqdn:
+        hostname: "model.example.invalid"
+        port: 8080
+
+---
+# Source: another-agentic-system/templates/injector.yaml
+# A model answer is larger than Envoy's default 32 KiB buffer.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: another-agentic-injector
+  labels:
+    app.kubernetes.io/name: another-agentic-system
+    app.kubernetes.io/instance: another-agentic-system
+    app.kubernetes.io/component: injector
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: another-agentic-system
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: another-agentic-injector
+  connection:
+    bufferLimit: 50Mi
+
+---
+# Source: another-agentic-system/templates/injector.yaml
+# The name of the Service Envoy Gateway creates is autogenerated unless it is pinned here, and an agent's
+# model.baseUrl must be able to name it. ClusterIP: the route is internal only.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: another-agentic-injector
+  labels:
+    app.kubernetes.io/name: another-agentic-system
+    app.kubernetes.io/instance: another-agentic-system
+    app.kubernetes.io/component: injector
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: another-agentic-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService:
+        name: another-agentic-injector-envoy
+        type: ClusterIP
+
+---
+# Source: another-agentic-system/templates/injector.yaml
+# The injector's token for the broker's run-lease route, from AWS like every secret of this chart: a property name,
+# never a value. With externalSecrets off, the deployment creates this Secret itself.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: another-agentic-injector-broker
+  labels:
+    app.kubernetes.io/name: another-agentic-system
+    app.kubernetes.io/instance: another-agentic-system
+    app.kubernetes.io/component: injector
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: another-agentic-system
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: ssegning-aws
+    kind: ClusterSecretStore
+  target:
+    name: another-agentic-injector-broker
+    creationPolicy: Owner
+  data:
+    - secretKey: token
+      remoteRef:
+        key: prod/another-agentic/env
+        property: injector_broker_token
+
+---
+# Source: another-agentic-system/templates/injector.yaml
+# The model-credential injector (ADR 0084, epic sys#334 slice S9), all of it optional and off by default: Agent
+# Router (Envoy AI Gateway) in front of the model endpoint, Envoy Gateway's gRPC external authorization, and
+# Authorino. The controllers (Envoy Gateway, Agent Router's CRDs and controller, the Authorino operator) are the
+# deployment's; these objects configure them.
+#
+# The Gateway is ClusterIP (EnvoyProxy's Service below), in Envoy Gateway's own namespace: it has no edge route and
+# no Ingress. Agents reach it at the Service this chart pins, `<envoyServiceName>.<Envoy Gateway namespace>.svc`.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: another-agentic-injector
+  labels:
+    app.kubernetes.io/name: another-agentic-system
+    app.kubernetes.io/instance: another-agentic-system
+    app.kubernetes.io/component: injector
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: another-agentic-system
+spec:
+  gatewayClassName: eg
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: another-agentic-injector
+
+---
+# Source: another-agentic-system/templates/injector.yaml
+# The generated HTTPRoute of the AIGatewayRoute above has the same name. Scoping the policy to it (rather than the
+# whole Gateway) is what the spike verified: `targetRefs: kind=HTTPRoute name=<route>` reports Accepted.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: another-agentic-injector-extauth
+  labels:
+    app.kubernetes.io/name: another-agentic-system
+    app.kubernetes.io/instance: another-agentic-system
+    app.kubernetes.io/component: injector
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: another-agentic-system
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: another-agentic-injector
+  extAuth:
+    # gRPC forwards every request header to the authorizer and applies every ok_response header upstream; there is no
+    # headersToBackend list on this path.
+    grpc:
+      backendRefs:
+        - name: another-agentic-authorino-authorino-authorization
+          port: 50051

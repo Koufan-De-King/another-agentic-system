@@ -114,6 +114,66 @@ async fn rows(store: &PgStore, table: &str) -> i64 {
     .unwrap()
 }
 
+/// The two reads of ANR-1708 are served by the indexes of migration `0045`: the message match by
+/// the composite GIN `message_terms_owner_terms (owner, terms)`, and `latest_events` by
+/// `events_thread_kind_seq (thread_id, kind, seq DESC)`. Sequential scans are forbidden, so the plan
+/// has to name an index. Without `0045` the message match had no index that served `terms` beside the
+/// owner (the btree on `owner` read every row of the person and filtered `terms` in the heap), and
+/// `latest_events` walked the thread's log backwards from the primary key, filtering the kind.
+#[tokio::test]
+async fn the_search_and_latest_events_use_the_indexes_of_0045() {
+    let db = db_or_skip!();
+    let store = db.store().await;
+    store
+        .create_thread(
+            new_thread(1, "Walrus"),
+            commit(vec![say("walrus one"), say("walrus two")]),
+        )
+        .await
+        .unwrap();
+    let mut tx = store.pool().begin().await.unwrap();
+    query("SET LOCAL enable_seqscan = off")
+        .execute(&mut tx)
+        .await
+        .unwrap();
+    let explain = |plan: Vec<(String,)>| {
+        plan.into_iter()
+            .map(|(line,)| line)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let message_match: Vec<(String,)> = query_as(
+        "EXPLAIN SELECT m.thread_id FROM message_terms m \
+         WHERE m.owner = $1 AND m.terms @@ $2::text::tsquery",
+    )
+    .bind(alice().as_str())
+    .bind("'walrus':*")
+    .fetch_all(&mut tx)
+    .await
+    .unwrap();
+    let plan = explain(message_match);
+    assert!(
+        plan.contains("message_terms_owner_terms"),
+        "the message match does not use the composite GIN:\n{plan}"
+    );
+    let latest: Vec<(String,)> = query_as(
+        "EXPLAIN SELECT seq, at, kind, actor, data FROM events \
+         WHERE thread_id = $1 AND kind = $2 ORDER BY seq DESC LIMIT $3",
+    )
+    .bind(id(1).0)
+    .bind("user_message")
+    .bind(3_i64)
+    .fetch_all(&mut tx)
+    .await
+    .unwrap();
+    let plan = explain(latest);
+    assert!(
+        plan.contains("events_thread_kind_seq"),
+        "latest_events does not use its index:\n{plan}"
+    );
+    tx.rollback().await.unwrap();
+}
+
 /// The words of an erased thread are gone when the delete commits, in the same transaction: no row of
 /// the index is left, and none is left for a thread that was never erased.
 #[tokio::test]

@@ -5,7 +5,8 @@
 //! callsites cache what they are told is of interest).
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
-use std::sync::{Arc, Mutex};
+use orch_cell::Cell;
+use std::sync::Arc;
 use std::time::Duration;
 
 use orch_api::ApiConfig;
@@ -19,11 +20,11 @@ use orch_ports::{AgentEndpoint, NoModel, PortSet, Principal, Role, SystemClock};
 use secrecy::SecretString;
 
 #[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
+struct Captured(Arc<Cell<Vec<u8>>>);
 
 impl std::io::Write for Captured {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0.with(|state| state.extend_from_slice(buf));
         Ok(buf.len())
     }
 
@@ -149,7 +150,7 @@ async fn the_token_is_not_in_the_request_span() {
     drop(guard);
     server.abort();
 
-    let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    let log = String::from_utf8(captured.0.with(|state| state.clone())).unwrap();
     assert!(
         log.contains("uri=/api/public/shared/…") && log.contains("uri=/api/shared/…"),
         "the paths are in the log, redacted:\n{log}"

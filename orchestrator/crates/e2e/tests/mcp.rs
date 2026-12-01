@@ -7,7 +7,8 @@
 #[macro_use]
 mod common;
 
-use std::sync::{Arc, Mutex};
+use orch_cell::Cell;
+use std::sync::Arc;
 
 use common::*;
 use rmcp::model::{CallToolRequestParams, ProgressNotificationParam};
@@ -23,7 +24,7 @@ type Client = RunningService<RoleClient, Recorder>;
 /// A client that keeps the progress notifications it receives, as messages.
 #[derive(Clone, Default)]
 struct Recorder {
-    messages: Arc<Mutex<Vec<String>>>,
+    messages: Arc<Cell<Vec<String>>>,
 }
 
 impl ClientHandler for Recorder {
@@ -33,30 +34,25 @@ impl ClientHandler for Recorder {
         _context: NotificationContext<RoleClient>,
     ) {
         self.messages
-            .lock()
-            .unwrap()
-            .push(params.message.unwrap_or_default());
+            .with(|state| state.push(params.message.unwrap_or_default()));
     }
 }
 
 impl Recorder {
     /// The `seq` of each event notification (`#7 ...`), heartbeats left out.
     fn seqs(&self) -> Vec<i64> {
-        self.messages
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|m| m.strip_prefix('#'))
-            .filter_map(|m| m.split(' ').next()?.parse().ok())
-            .collect()
+        self.messages.with(|state| {
+            state
+                .iter()
+                .filter_map(|m| m.strip_prefix('#'))
+                .filter_map(|m| m.split(' ').next()?.parse().ok())
+                .collect()
+        })
     }
 
     fn says(&self, needle: &str) -> bool {
         self.messages
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|m| m.contains(needle))
+            .with(|state| state.iter().any(|m| m.contains(needle)))
     }
 }
 

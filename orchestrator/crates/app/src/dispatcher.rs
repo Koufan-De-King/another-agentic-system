@@ -356,7 +356,7 @@ pub struct Dispatcher<P: Ports, B: RunBindings = NoRunBindings> {
     run_bindings: B,
     /// The rounds of each parent's child sessions this process follows now (see
     /// [`MAX_OBSERVED_PER_PARENT`]).
-    observing: std::sync::Mutex<std::collections::HashMap<ThreadId, usize>>,
+    observing: orch_cell::Cell<std::collections::HashMap<ThreadId, usize>>,
 }
 
 /// The most rounds of one parent's child sessions a dispatcher follows at once (ADR 0072). Each
@@ -368,22 +368,20 @@ pub const MAX_OBSERVED_PER_PARENT: usize = 8;
 /// One followed round of a parent, counted until it is dropped (a finished, failed or aborted
 /// worker alike).
 struct ObservingSlot<'a> {
-    map: &'a std::sync::Mutex<std::collections::HashMap<ThreadId, usize>>,
+    map: &'a orch_cell::Cell<std::collections::HashMap<ThreadId, usize>>,
     parent: ThreadId,
 }
 
 impl Drop for ObservingSlot<'_> {
     fn drop(&mut self) {
-        let mut map = self
-            .map
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(n) = map.get_mut(&self.parent) {
-            *n -= 1;
-            if *n == 0 {
-                map.remove(&self.parent);
+        self.map.with(|map| {
+            if let Some(n) = map.get_mut(&self.parent) {
+                *n -= 1;
+                if *n == 0 {
+                    map.remove(&self.parent);
+                }
             }
-        }
+        })
     }
 }
 
@@ -409,7 +407,7 @@ impl<P: Ports, B: RunBindings> Dispatcher<P, B> {
             cfg,
             owner: owner.into(),
             run_bindings,
-            observing: std::sync::Mutex::default(),
+            observing: orch_cell::Cell::default(),
         })
     }
 
@@ -1636,18 +1634,16 @@ impl<P: Ports, B: RunBindings> Dispatcher<P, B> {
     /// A place among the rounds of `parent` this process follows, or `None` when
     /// [`MAX_OBSERVED_PER_PARENT`] are followed.
     fn observing_slot(&self, parent: ThreadId) -> Option<ObservingSlot<'_>> {
-        let mut map = self
-            .observing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let n = map.entry(parent).or_insert(0);
-        if *n >= MAX_OBSERVED_PER_PARENT {
-            return None;
-        }
-        *n += 1;
-        Some(ObservingSlot {
-            map: &self.observing,
-            parent,
+        self.observing.with(|map| {
+            let n = map.entry(parent).or_insert(0);
+            if *n >= MAX_OBSERVED_PER_PARENT {
+                return None;
+            }
+            *n += 1;
+            Some(ObservingSlot {
+                map: &self.observing,
+                parent,
+            })
         })
     }
 

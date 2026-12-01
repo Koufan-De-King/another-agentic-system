@@ -20,10 +20,11 @@
 //! `docs/api/signed-tool-requests-v1.md` says, for the audience and the keys it was told, and whose `cti` it
 //! has not seen; the verdict of every request is in [`FakeToolServer::signed_requests`]).
 
+use orch_cell::Cell;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
@@ -61,14 +62,14 @@ struct Shared {
     www_authenticate: bool,
     modern_only: bool,
     signed: Option<Signed>,
-    seen: Mutex<Vec<SeenRequest>>,
+    seen: Cell<Vec<SeenRequest>>,
 }
 
 /// A server that takes signed requests: what it checks, and what it saw.
 struct Signed {
     verifier: Verifier,
-    cti_seen: Mutex<BTreeSet<([u8; 8], [u8; 16])>>,
-    journal: Mutex<Vec<SignedRequest>>,
+    cti_seen: Cell<BTreeSet<([u8; 8], [u8; 16])>>,
+    journal: Cell<Vec<SignedRequest>>,
 }
 
 /// One request to a server that takes signed requests, and the verdict on it. A request that is refused is here
@@ -221,8 +222,8 @@ impl FakeToolServer {
                 });
             Signed {
                 verifier,
-                cti_seen: Mutex::new(BTreeSet::new()),
-                journal: Mutex::new(Vec::new()),
+                cti_seen: Cell::new(BTreeSet::new()),
+                journal: Cell::new(Vec::new()),
             }
         });
         let shared = Arc::new(Shared {
@@ -232,7 +233,7 @@ impl FakeToolServer {
             www_authenticate: options.www_authenticate,
             modern_only: options.modern_only,
             signed,
-            seen: Mutex::new(Vec::new()),
+            seen: Cell::new(Vec::new()),
         });
         let stop = CancellationToken::new();
         let handler = {
@@ -291,22 +292,14 @@ impl FakeToolServer {
     /// Every MCP request the server served, oldest first. A request refused for its credentials is
     /// not in it.
     pub fn seen(&self) -> Vec<SeenRequest> {
-        self.shared
-            .seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.shared.seen.with(|state| state.clone())
     }
 
     /// Every request a server that takes signed requests received, refused ones included, oldest first, with the verdict
     /// of the contract's checks on it. Empty for a server that does not.
     pub fn signed_requests(&self) -> Vec<SignedRequest> {
         self.shared.signed.as_ref().map_or_else(Vec::new, |signed| {
-            signed
-                .journal
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
+            signed.journal.with(|state| state.clone())
         })
     }
 
@@ -397,17 +390,12 @@ async fn require_signature(
     let replayed = match &verdict {
         Ok(verified) => !signed
             .cti_seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert((verified.kid, verified.cti)),
+            .with(|state| state.insert((verified.kid, verified.cti))),
         Err(_) => false,
     };
     let accepted = verdict.is_ok() && !replayed;
-    signed
-        .journal
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(SignedRequest {
+    signed.journal.with(|state| {
+        state.push(SignedRequest {
             method: parts.method.as_str().to_owned(),
             path: parts.uri.path().to_owned(),
             body: body.to_vec(),
@@ -415,7 +403,8 @@ async fn require_signature(
             had_authorization: parts.headers.contains_key(header::AUTHORIZATION),
             verdict,
             replayed,
-        });
+        })
+    });
     if accepted {
         return next.run(Request::from_parts(parts, Body::from(body))).await;
     }
@@ -473,18 +462,16 @@ impl Handler {
             })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        self.0
-            .seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(SeenRequest {
+        self.0.seen.with(|state| {
+            state.push(SeenRequest {
                 method: method.to_owned(),
                 name: call.map(|c| c.name.to_string()),
                 arguments: call.and_then(|c| c.arguments.clone()),
                 meta: (call.is_some() && !meta.is_empty()).then_some(meta),
                 bearer,
                 headers,
-            });
+            })
+        });
     }
 }
 

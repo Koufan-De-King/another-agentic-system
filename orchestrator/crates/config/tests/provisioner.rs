@@ -32,10 +32,9 @@ fn env() -> Fake {
 const GOOD: &str = "\
 provisioner:
   url: http://platform-api:8080
-  kinds: [coder, workspace]
+  kinds: [coder]
   forms:
     coder: { kind: coder, model: { endpoint: main } }
-    workspace: { kind: workspace }
   credentials:
     type: dev-oidc
     tokenUrl: http://mock-oidc:8080/token
@@ -65,10 +64,7 @@ fn a_file_without_the_section_is_off_and_prints_nothing_of_it() {
 fn a_good_section_is_read_with_its_defaults_and_its_secret_resolved() {
     let valid = load(&with(GOOD), &env()).unwrap();
     let section = valid.config.provisioner.as_ref().unwrap();
-    assert_eq!(
-        section.kinds,
-        [ProvisionedKind::Coder, ProvisionedKind::Workspace]
-    );
+    assert_eq!(section.kinds, [ProvisionedKind::Coder]);
     assert_eq!(section.request_timeout_secs, 5);
     assert_eq!(section.ready_timeout_secs, 120);
     assert!(matches!(
@@ -90,7 +86,6 @@ provisioner:
   kinds: [coder, coder]
   forms:
     coder: { name: x }
-    workspace: {}
   credentials:
     type: dev-oidc
     tokenUrl: \"http://u:p@issuer/token\"
@@ -103,7 +98,6 @@ provisioner:
         "provisioner.url",
         "provisioner.kinds[1]",
         "provisioner.forms.coder.name",
-        "provisioner.forms.workspace",
         "provisioner.credentials.tokenUrl",
         "provisioner.credentials.clientId",
         "provisioner.credentials.clientSecret",
@@ -116,14 +110,11 @@ provisioner:
 fn a_form_that_names_who_is_charged_is_refused_at_that_key() {
     // the account is the person's, set per agent: one in the file would charge everybody to it
     let charged = GOOD.replace(
-        "    workspace: { kind: workspace }\n",
-        "    workspace: { kind: workspace, account: acct-from-the-file }\n",
+        "    coder: { kind: coder, model: { endpoint: main } }\n",
+        "    coder: { kind: coder, model: { endpoint: main }, account: acct-from-the-file }\n",
     );
     let text = lines(load(&with(&charged), &env())).join("\n");
-    assert!(
-        text.contains("provisioner.forms.workspace.account"),
-        "{text}"
-    );
+    assert!(text.contains("provisioner.forms.coder.account"), "{text}");
     assert!(!text.contains("acct-from-the-file"), "{text}");
 }
 
@@ -159,11 +150,16 @@ fn a_provisioner_is_refused_at_startup_unless_every_person_is_the_sub() {
 
 #[test]
 fn a_kind_needs_its_form_and_unknown_things_are_refused() {
-    let no_form = GOOD.replace("    workspace: { kind: workspace }\n", "");
+    let no_form = GOOD
+        .replace(
+            "    coder: { kind: coder, model: { endpoint: main } }\n",
+            "",
+        )
+        .replace("  forms:\n", "  forms: {}\n");
     let text = lines(load(&with(&no_form), &env())).join("\n");
-    assert!(text.contains("provisioner.forms.workspace"), "{text}");
+    assert!(text.contains("provisioner.forms.coder"), "{text}");
 
-    let shared = GOOD.replace("kinds: [coder, workspace]", "kinds: [chat]");
+    let shared = GOOD.replace("kinds: [coder]", "kinds: [chat]");
     assert!(
         load(&with(&shared), &env()).is_err(),
         "the chat agent is never provisioned"

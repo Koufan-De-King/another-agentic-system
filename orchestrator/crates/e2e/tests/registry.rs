@@ -5,8 +5,9 @@
 //! The registry says which agents exist; each agent's own card says which releases it offers.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -44,7 +45,7 @@ const ALICE: &str = "alice@example.com";
 
 /// A platform: serves the linkset of `agent-registry/v1`, which the test changes.
 struct Platform {
-    items: Arc<Mutex<Vec<Value>>>,
+    items: Arc<Cell<Vec<Value>>>,
     down: Arc<AtomicBool>,
     url: String,
     server: tokio::task::JoinHandle<()>,
@@ -58,7 +59,7 @@ impl Drop for Platform {
 
 #[derive(Clone)]
 struct PlatformState {
-    items: Arc<Mutex<Vec<Value>>>,
+    items: Arc<Cell<Vec<Value>>>,
     down: Arc<AtomicBool>,
 }
 
@@ -69,7 +70,7 @@ async fn linkset(State(state): State<PlatformState>) -> axum::response::Response
     let body = json!({"linkset": [{
         "anchor": "https://platform.example.com/registry/v1/agents",
         "profile": [{"href": PROFILE}],
-        "item": *state.items.lock().unwrap(),
+        "item": state.items.get(),
     }]});
     (
         [
@@ -84,7 +85,7 @@ async fn linkset(State(state): State<PlatformState>) -> axum::response::Response
 impl Platform {
     async fn start() -> Platform {
         let state = PlatformState {
-            items: Arc::new(Mutex::new(Vec::new())),
+            items: Arc::new(Cell::new(Vec::new())),
             down: Arc::new(AtomicBool::new(false)),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -130,14 +131,12 @@ impl Platform {
         if let Some(audience) = audience {
             item["audience"] = audience;
         }
-        self.items.lock().unwrap().push(item);
+        self.items.with(|state| state.push(item));
     }
 
     fn unlist(&self, service: &str) {
         self.items
-            .lock()
-            .unwrap()
-            .retain(|item| item["service"][0] != service);
+            .with(|state| state.retain(|item| item["service"][0] != service));
     }
 
     fn set_down(&self, down: bool) {

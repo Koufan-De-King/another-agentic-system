@@ -4,7 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::sync::{Arc, Mutex};
+use orch_cell::Cell;
+use std::sync::Arc;
 use std::time::Duration;
 
 use orch_pg_connect::{ConnectionTasks, LINGER, PgOptions};
@@ -17,7 +18,7 @@ struct Sent {
     ended: bool,
 }
 
-type Seen = Arc<Mutex<Vec<Arc<Mutex<Sent>>>>>;
+type Seen = Arc<Cell<Vec<Arc<Cell<Sent>>>>>;
 
 /// A forwarder on a port of its own to `target`, recording what every client sends.
 async fn recorder(target: String) -> (u16, Seen) {
@@ -27,8 +28,8 @@ async fn recorder(target: String) -> (u16, Seen) {
     let all = seen.clone();
     tokio::spawn(async move {
         while let Ok((inbound, _)) = listener.accept().await {
-            let sent = Arc::new(Mutex::new(Sent::default()));
-            all.lock().unwrap().push(sent.clone());
+            let sent = Arc::new(Cell::new(Sent::default()));
+            all.with(|state| state.push(sent.clone()));
             let outbound = tokio::net::TcpStream::connect(&target).await.unwrap();
             let (mut from_client, mut to_client) = inbound.into_split();
             let (mut from_server, mut to_server) = outbound.into_split();
@@ -40,13 +41,13 @@ async fn recorder(target: String) -> (u16, Seen) {
                 loop {
                     let n = from_client.read(&mut buf).await.unwrap_or(0);
                     if n == 0 {
-                        sent.lock().unwrap().ended = true;
+                        sent.with(|state| state.ended = true);
                         let _ = to_server.shutdown().await;
                         return;
                     }
-                    sent.lock().unwrap().bytes.extend_from_slice(&buf[..n]);
+                    sent.with(|state| state.bytes.extend_from_slice(&buf[..n]));
                     if to_server.write_all(&buf[..n]).await.is_err() {
-                        sent.lock().unwrap().ended = true;
+                        sent.with(|state| state.ended = true);
                         return;
                     }
                 }
@@ -102,8 +103,7 @@ fn a_closed_pool_s_connections_end_with_terminate() {
     drop(inner);
 
     let ended = |seen: &Seen| {
-        let all = seen.lock().unwrap();
-        all.len() == 2 && all.iter().all(|s| s.lock().unwrap().ended)
+        seen.with(|all| all.len() == 2 && all.iter().all(|s| s.with(|state| state.ended)))
     };
     let waited = outer.block_on(async {
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -114,12 +114,15 @@ fn a_closed_pool_s_connections_end_with_terminate() {
         .await
     });
     assert!(waited.is_ok(), "the connections never ended");
-    for sent in seen.lock().unwrap().iter() {
-        let sent = sent.lock().unwrap();
-        assert!(
-            sent.bytes.ends_with(&TERMINATE),
-            "a connection ended without Terminate: {:?}",
-            &sent.bytes[sent.bytes.len().saturating_sub(16)..]
-        );
-    }
+    seen.with(|state| {
+        for sent in state.iter() {
+            sent.with(|sent| {
+                assert!(
+                    sent.bytes.ends_with(&TERMINATE),
+                    "a connection ended without Terminate: {:?}",
+                    &sent.bytes[sent.bytes.len().saturating_sub(16)..]
+                );
+            })
+        }
+    });
 }

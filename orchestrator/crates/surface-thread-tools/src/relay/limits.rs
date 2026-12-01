@@ -19,8 +19,9 @@
 //!
 //! The numbers are constants a deployment cannot change yet (open item).
 
+use orch_cell::Cell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use orch_core::UserId;
@@ -44,7 +45,7 @@ pub(super) struct Limits {
     /// One semaphore per owner that has a request in flight or waiting. The entry is weak: the
     /// permits and the waiters keep the semaphore alive, and an owner with none is forgotten at the
     /// next request, so the map is as large as the number of owners active now.
-    owners: Mutex<HashMap<UserId, Weak<Semaphore>>>,
+    owners: Cell<HashMap<UserId, Weak<Semaphore>>>,
 }
 
 /// The places a request holds until it is dropped.
@@ -64,7 +65,7 @@ impl Limits {
             global: Arc::new(Semaphore::new(global)),
             per_owner,
             wait,
-            owners: Mutex::new(HashMap::new()),
+            owners: Cell::new(HashMap::new()),
         }
     }
 
@@ -74,14 +75,15 @@ impl Limits {
 
     /// The semaphore of `owner`, made if there is none alive.
     fn semaphore_of(&self, owner: &UserId) -> Arc<Semaphore> {
-        let mut owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
-        owners.retain(|_, semaphore| semaphore.strong_count() > 0);
-        if let Some(alive) = owners.get(owner).and_then(Weak::upgrade) {
-            return alive;
-        }
-        let semaphore = Arc::new(Semaphore::new(self.per_owner));
-        owners.insert(owner.clone(), Arc::downgrade(&semaphore));
-        semaphore
+        self.owners.with(|owners| {
+            owners.retain(|_, semaphore| semaphore.strong_count() > 0);
+            if let Some(alive) = owners.get(owner).and_then(Weak::upgrade) {
+                return alive;
+            }
+            let semaphore = Arc::new(Semaphore::new(self.per_owner));
+            owners.insert(owner.clone(), Arc::downgrade(&semaphore));
+            semaphore
+        })
     }
 
     /// The places for one request of `owner`: theirs first, then the process's, both within the
@@ -106,9 +108,10 @@ impl Limits {
     /// How many owners the map remembers (a test).
     #[cfg(test)]
     fn owners_remembered(&self) -> usize {
-        let mut owners = self.owners.lock().unwrap_or_else(PoisonError::into_inner);
-        owners.retain(|_, semaphore| semaphore.strong_count() > 0);
-        owners.len()
+        self.owners.with(|owners| {
+            owners.retain(|_, semaphore| semaphore.strong_count() > 0);
+            owners.len()
+        })
     }
 }
 

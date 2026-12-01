@@ -182,3 +182,26 @@ hop are not here either (Envoy Gateway v1.10's `extAuth.grpc` has no TLS field, 
 `system:auth-delegator` binding is what a deployment's operator grants, written here so the TokenReview is real. What
 the identity check proves is that the caller is **an** agent pod of the accepted audience, not that it is **the** pod
 the run was bound to: the run id remains a capability.
+
+## The bridge at the cluster's versions (ADR 0101, amended 2026-11-30)
+
+`bridge.sh` runs the chart's own injector objects in the `anonymous` mode, with an adam-shaped call: `X-Run-Id` and no `Authorization`.
+It runs on Envoy Gateway v1.8.2 and the Authorino operator 0.24.0, the versions the cluster runs (`UPSTREAM.cluster`).
+
+```sh
+UPSTREAM_FILE=dev/agent-router-spike/UPSTREAM.cluster BRIDGE=1 sh dev/agent-router-spike/up.sh
+sh dev/agent-router-spike/bridge.sh
+sh dev/agent-router-spike/down.sh
+```
+
+It asserts five things, with the mock model gateway's request journal as the witness:
+
+* A pod of the agents' namespace and labels reaches the gateway with no bearer. The gateway sees one `Authorization`, the lease's, and the lease's account in the configured header.
+* A client's own `Authorization` and account header are replaced, never merged.
+* No run id, and a lease the broker refuses, reach no gateway.
+* The `NetworkPolicy` is the identity. A pod of the right labels in another namespace, and a pod of the right namespace with other labels, are refused.
+* The broker was asked with the injector's own token.
+
+CI runs it in `.github/workflows/injector-bridge.yml`, on a change to the bridge or the chart's injector, and on demand.
+The NetworkPolicy checks need a CNI that enforces policy. kind's default (kindnet) does.
+Agent Router stays at the spike's version in `UPSTREAM.cluster`. *Unverified* until the first run: that it runs on Envoy Gateway v1.8.2.

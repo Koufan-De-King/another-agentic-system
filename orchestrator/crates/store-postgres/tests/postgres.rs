@@ -508,6 +508,53 @@ async fn live_text_works_again_after_a_listener_reconnect() {
     );
 }
 
+/// One publish is one statement, however many notifications it takes (ANR-1703): a text whose
+/// JSON does not fit one `NOTIFY` is split into pieces, and a piece count over a batch is split
+/// into statements — the listener hears every piece, in order, and they join back into the text.
+///
+/// The payload bound is per notification, so the batch never makes a payload too long; the batch
+/// bound is on the statement, and it is reached here on purpose.
+#[tokio::test]
+async fn every_piece_of_one_publish_arrives_in_order_even_when_the_batch_is_split() {
+    let db = db_or_skip!();
+    let wakeup = db.wakeup("orch-test-listener", 3).await;
+    assert!(wakeup.wait_listening(Duration::from_secs(10)).await);
+    let mut sub = wakeup.subscribe_live();
+    let thread = ThreadId(Uuid::now_v7());
+    // A control character costs six bytes of JSON, so this text takes about a hundred
+    // notifications: more than one statement carries (the batch is at most 64 pieces).
+    let text = "\u{0}".repeat(120_000);
+    wakeup
+        .publish_live(live_piece(thread, 0, &text, LiveEnd::Last))
+        .await
+        .unwrap();
+
+    let (mut got, mut next, mut pieces) = (String::new(), 0u64, 0usize);
+    while got.len() < text.len() {
+        let piece = next_live_of(&mut sub, thread).await;
+        assert_eq!(piece.chunk.offset, next, "pieces follow one another");
+        assert!(
+            piece.chunk.text.len() < 8_000,
+            "one notification carries one piece: {} bytes",
+            piece.chunk.text.len()
+        );
+        next += piece.chunk.text.len() as u64;
+        got.push_str(&piece.chunk.text);
+        pieces += 1;
+        let end = if got.len() < text.len() {
+            LiveEnd::Open
+        } else {
+            LiveEnd::Last
+        };
+        assert_eq!(piece.chunk.end, end, "only the last piece ends the stream");
+    }
+    assert_eq!(got, text);
+    assert!(
+        pieces > 64,
+        "the batch had to be split: {pieces} notifications"
+    );
+}
+
 #[tokio::test]
 async fn a_slow_live_subscriber_loses_pieces_without_a_word_and_keeps_listening() {
     let db = db_or_skip!();

@@ -350,3 +350,69 @@ fn without_a_meter_nothing_changes_for_an_email_deployment() {
     let valid = load(&text(SECTION), &env()).unwrap();
     assert!(valid.secrets.internal_meter_token.is_none());
 }
+
+/// A file with the run routes on and the injector's token.
+fn with_injector() -> String {
+    "\
+version: 1
+server:
+  internal:
+    token: { env: ORCH_RUN_TOKEN }
+    injector: { env: INJECTOR_RUN_TOKEN }
+database:
+  url: { env: DATABASE_URL }
+agents:
+  file: agents.yaml
+"
+    .to_owned()
+}
+
+fn injector_env() -> Fake {
+    env().env(
+        "INJECTOR_RUN_TOKEN",
+        "injector0123456789abcdef0123456789abcdef0123456789abcdef01234567",
+    )
+}
+
+#[test]
+fn an_injector_token_is_read_under_any_claim() {
+    let valid = load(&with_injector(), &injector_env()).unwrap();
+    assert_eq!(
+        valid.config.server.internal.as_ref().unwrap().injector,
+        Some(SecretRef::Env("INJECTOR_RUN_TOKEN".to_owned()))
+    );
+    let token = valid.secrets.internal_injector_token.as_ref().unwrap();
+    assert!(token.expose().starts_with("injector0123"));
+    let shown = format!("{valid:?}");
+    assert!(!shown.contains(token.expose()), "{shown}");
+}
+
+#[test]
+fn the_injector_has_a_token_of_its_own_that_is_long_enough() {
+    let fake = injector_env().env("SHORT_INJECTOR", "too-short");
+    let errors = lines(load(
+        &with_injector().replace("INJECTOR_RUN_TOKEN", "SHORT_INJECTOR"),
+        &fake,
+    ));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("server.internal.injector") && e.contains("shorter than")),
+        "{errors:?}"
+    );
+    assert!(
+        errors.iter().all(|e| !e.contains("too-short")),
+        "{errors:?}"
+    );
+    // The orchestrator's token is not the injector's.
+    let errors = lines(load(
+        &with_injector().replace("INJECTOR_RUN_TOKEN", "ORCH_RUN_TOKEN"),
+        &injector_env(),
+    ));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("server.internal.injector") && e.contains("same token")),
+        "{errors:?}"
+    );
+}

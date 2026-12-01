@@ -3,9 +3,10 @@
 //! types they speak. The parent module's docs ("Authorizing an `oauth2` server") say how the two
 //! halves fit together and why the callback takes no person.
 
+use orch_cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use orch_core::{Classify, Timestamp, UserId, report};
 use orch_ports::{
@@ -449,7 +450,7 @@ fn pending_failure(error: PendingAuthorizationError) -> AppError {
 /// person may hold).
 #[derive(Default)]
 pub(crate) struct AuthorizeLocks {
-    table: Mutex<HashMap<LockKey, Arc<tokio::sync::Mutex<()>>>>,
+    table: Cell<HashMap<LockKey, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// A person and one of their servers.
@@ -473,8 +474,8 @@ impl AuthorizeLocks {
     ) -> AuthorizeGuard<'a> {
         let key = (owner.clone(), server.clone());
         let entry = {
-            let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
-            Arc::clone(table.entry(key.clone()).or_default())
+            self.table
+                .with(|table| Arc::clone(table.entry(key.clone()).or_default()))
         };
         // the guard exists before the wait, so a call dropped while it waits cleans up after itself
         let mut guard = AuthorizeGuard {
@@ -490,10 +491,7 @@ impl AuthorizeLocks {
     /// How many keys the table holds (for the tests of this crate).
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.table
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        self.table.with(|state| state.len())
     }
 }
 
@@ -501,15 +499,12 @@ impl Drop for AuthorizeGuard<'_> {
     fn drop(&mut self) {
         // release first, so that a waiter can go on, then forget the key if nobody else has a handle
         drop(self.held.take());
-        let mut table = self
-            .locks
-            .table
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        // the table's handle and ours: no holder, no waiter
-        if Arc::strong_count(&self.entry) == 2 {
-            table.remove(&self.key);
-        }
+        self.locks.table.with(|table| {
+            // the table's handle and ours: no holder, no waiter
+            if Arc::strong_count(&self.entry) == 2 {
+                table.remove(&self.key);
+            }
+        })
     }
 }
 

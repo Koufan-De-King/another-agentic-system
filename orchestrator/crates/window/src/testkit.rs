@@ -7,15 +7,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::*;
+use orch_cell::Cell;
 use orch_core::ThreadId;
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Mutex, PoisonError};
 
 /// An adapter with no network: frames are made up, names resolve from a table.
 #[derive(Default)]
 pub struct FakeWindow {
-    state: Mutex<FakeState>,
+    state: Cell<FakeState>,
     hosts: HashMap<String, Vec<IpAddr>>,
     unguarded: bool,
 }
@@ -49,11 +49,8 @@ impl FakeWindow {
 
     /// Makes the window past its TTL.
     pub fn expire(&self, thread: ThreadId, id: &WindowId) {
-        self.lock().live.remove(&(thread, id.clone()));
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, FakeState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state
+            .with(|state| state.live.remove(&(thread, id.clone())));
     }
 
     fn frame(n: u64) -> Frame {
@@ -81,26 +78,28 @@ impl Window for FakeWindow {
         if !self.unguarded {
             check_url(url, &self.resolve(url))?;
         }
-        let mut st = self.lock();
-        if st.live.keys().filter(|(t, _)| *t == thread).count() >= MAX_WINDOWS_PER_THREAD {
-            return Err(WindowError::TooManyWindows);
-        }
-        st.next += 1;
-        let n = st.next;
-        let id = WindowId(format!("w-{n}"));
-        st.live.insert((thread, id.clone()), n);
-        Ok(Opened {
-            id,
-            frame: Self::frame(n),
+        self.state.with(|st| {
+            if st.live.keys().filter(|(t, _)| *t == thread).count() >= MAX_WINDOWS_PER_THREAD {
+                return Err(WindowError::TooManyWindows);
+            }
+            st.next += 1;
+            let n = st.next;
+            let id = WindowId(format!("w-{n}"));
+            st.live.insert((thread, id.clone()), n);
+            Ok(Opened {
+                id,
+                frame: Self::frame(n),
+            })
         })
     }
 
     async fn look(&self, thread: ThreadId, id: &WindowId) -> Result<Option<Frame>, WindowError> {
-        Ok(self
-            .lock()
-            .live
-            .get(&(thread, id.clone()))
-            .map(|n| Self::frame(*n)))
+        Ok(self.state.with(|state| {
+            state
+                .live
+                .get(&(thread, id.clone()))
+                .map(|n| Self::frame(*n))
+        }))
     }
 
     async fn act(
@@ -109,21 +108,24 @@ impl Window for FakeWindow {
         id: &WindowId,
         actions: &[Action],
     ) -> Result<Frame, WindowError> {
-        let mut st = self.lock();
-        if !st.live.contains_key(&(thread, id.clone())) {
-            return Err(WindowError::WindowUnknown);
-        }
-        if actions.len() > MAX_ACTIONS_PER_CALL {
-            return Err(WindowError::Invalid);
-        }
-        st.next += 1;
-        let m = st.next;
-        st.live.insert((thread, id.clone()), m);
-        Ok(Self::frame(m))
+        self.state.with(|st| {
+            if !st.live.contains_key(&(thread, id.clone())) {
+                return Err(WindowError::WindowUnknown);
+            }
+            if actions.len() > MAX_ACTIONS_PER_CALL {
+                return Err(WindowError::Invalid);
+            }
+            st.next += 1;
+            let m = st.next;
+            st.live.insert((thread, id.clone()), m);
+            Ok(Self::frame(m))
+        })
     }
 
     async fn close(&self, thread: ThreadId, id: &WindowId) -> Result<bool, WindowError> {
-        Ok(self.lock().live.remove(&(thread, id.clone())).is_some())
+        Ok(self
+            .state
+            .with(|state| state.live.remove(&(thread, id.clone())).is_some()))
     }
 }
 

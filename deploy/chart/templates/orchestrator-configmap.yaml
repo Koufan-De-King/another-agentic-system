@@ -58,6 +58,11 @@ data:
         {{- if .Values.orchestrator.internal.meter.enabled }}
         meter: { file: /run/secrets/orchestrator/internal-meter-token }
         {{- end }}
+        {{- if .Values.injector.enabled }}
+        {{- /* The injector's token (ADR 0084 decision 2): the same AWS property the injector's Secret reads, so the AuthConfig's
+               lease lookup is the one caller of that name. Without this key every lookup is a 401. */}}
+        injector: { file: /run/secrets/orchestrator/internal-injector-token }
+        {{- end }}
       {{- end }}
     log:
       format: json
@@ -116,7 +121,8 @@ data:
       forms:
         {{- toYaml .forms | nindent 8 }}
       credentials:
-        {{- toYaml .credentials | nindent 8 }}
+        {{- /* The token file is the projected token the Deployment mounts, never the automounted one (the pod has none). */}}
+        {{- toYaml (set (deepCopy .credentials) "serviceAccountTokenFile" (include "agentic.provisioner.tokenFile" $)) | nindent 8 }}
       requestTimeoutSecs: {{ int .requestTimeoutSecs }}
       readyTimeoutSecs: {{ int .readyTimeoutSecs }}
     {{- end }}
@@ -129,7 +135,7 @@ data:
           {{- else }}
           baseUrl: {{ .Values.model.baseUrl | quote }}
           {{- end }}
-          {{- if .Values.injector.enabled }}
+          {{- if include "agentic.injector.tokenReview" . }}
           {{- /* Through the injector the key the endpoint sees is the injector's lease: the orchestrator presents its
                  own service-account token, which Authorino's TokenReview admits (card ANR-670). */}}
           apiKey: { file: /var/run/secrets/model-injector/token }

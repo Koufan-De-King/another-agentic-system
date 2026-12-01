@@ -159,8 +159,8 @@ async fn a_first_message_to_a_coder_makes_the_persons_agent() {
 async fn other_agents_and_kinds_the_deployment_does_not_make_are_left_alone() {
     let w = World::new();
     let memory = MemoryProvisioner::new();
-    // only the workspace kind is provisioned here
-    let app = app_with(&w, memory.clone(), &[AgentKind::Workspace]);
+    // no kind is provisioned here: the section is there, its list of kinds is empty
+    let app = app_with(&w, memory.clone(), &[]);
 
     create(&app, &alice(), "coder", "not provisioned here").await;
     create(&app, &alice(), "plain", "the shared agent").await;
@@ -393,7 +393,7 @@ async fn a_platform_refusal_is_the_deployments_fault_and_not_the_persons() {
 #[derive(Clone, Default)]
 struct Accounts {
     inner: MemoryProvisioner,
-    seen: std::sync::Arc<std::sync::Mutex<Vec<(AgentOwner, AccountId)>>>,
+    seen: std::sync::Arc<orch_cell::Cell<Vec<(AgentOwner, AccountId)>>>,
 }
 
 impl AgentProvisioner for Accounts {
@@ -404,9 +404,7 @@ impl AgentProvisioner for Accounts {
         account: &AccountId,
     ) -> Result<ProvisionedAgent, ProvisionError> {
         self.seen
-            .lock()
-            .unwrap()
-            .push((owner.clone(), account.clone()));
+            .with(|state| state.push((owner.clone(), account.clone())));
         self.inner.ensure_ready(owner, kind, account).await
     }
     async fn state(
@@ -438,13 +436,12 @@ async fn the_provisioner_is_given_the_account_of_the_person_the_agent_is_for() {
     create(&app, &alice(), "coder", "hers").await;
     create(&app, &bob(), "coder", "his").await;
 
-    let seen: Vec<(AgentOwner, String)> = accounts
-        .seen
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(o, a)| (o.clone(), a.as_str().to_owned()))
-        .collect();
+    let seen: Vec<(AgentOwner, String)> = accounts.seen.with(|state| {
+        state
+            .iter()
+            .map(|(o, a)| (o.clone(), a.as_str().to_owned()))
+            .collect()
+    });
     // the person's `sub`, never the owner key, and each their own
     assert_eq!(
         seen,
@@ -492,7 +489,7 @@ async fn a_person_who_is_not_an_account_id_is_refused_and_no_agent_is_made() {
         "the refusal names nobody: {shown}"
     );
     assert!(
-        accounts.seen.lock().unwrap().is_empty(),
+        accounts.seen.with(|state| state.is_empty()),
         "the platform is not asked without an account"
     );
     assert!(accounts.inner.is_empty());
@@ -519,9 +516,8 @@ fn the_owner_key_is_stable_distinct_and_short_enough_for_every_kind() {
         Provisioning::owner_of(&orch_core::UserId::new("dev@example.com")).as_str(),
         "eb2b6c0d061bbd5caa545b6d"
     );
-    for kind in [AgentKind::Coder, AgentKind::Workspace] {
-        assert!(kind.agent_name(&a).len() <= 40, "{}", kind.agent_name(&a));
-    }
+    let name = AgentKind::Coder.agent_name(&a);
+    assert!(name.len() <= 40, "{name}");
 }
 
 #[tokio::test]
@@ -832,7 +828,7 @@ async fn a_helper_session_waits_for_the_persons_agent_and_a_repeat_does_not_ask(
 
 /// A provisioner that takes its time to get the agent ready, and notes when it said so.
 struct Slow {
-    ready_at: std::sync::Arc<std::sync::Mutex<Option<orch_core::Timestamp>>>,
+    ready_at: std::sync::Arc<orch_cell::Cell<Option<orch_core::Timestamp>>>,
 }
 
 impl AgentProvisioner for Slow {
@@ -843,7 +839,8 @@ impl AgentProvisioner for Slow {
         _account: &AccountId,
     ) -> Result<ProvisionedAgent, ProvisionError> {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        *self.ready_at.lock().unwrap() = Some(orch_ports::Clock::now(&orch_ports::SystemClock));
+        self.ready_at
+            .with(|state| *state = Some(orch_ports::Clock::now(&orch_ports::SystemClock)));
         MemoryProvisioner::new()
             .ensure_ready(
                 &AgentOwner::new("slow".to_owned()).unwrap(),
@@ -875,7 +872,7 @@ impl AgentProvisioner for Slow {
 #[tokio::test]
 async fn a_first_message_is_stamped_when_the_agent_is_ready_and_not_before_the_wait() {
     let w = World::new();
-    let ready_at = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let ready_at = std::sync::Arc::new(orch_cell::Cell::new(None));
     let app = app_with(
         &w,
         Slow {
@@ -884,7 +881,7 @@ async fn a_first_message_is_stamped_when_the_agent_is_ready_and_not_before_the_w
         &[AgentKind::Coder],
     );
     let thread = create(&app, &alice(), "coder", "hello").await;
-    let ready = ready_at.lock().unwrap().expect("the agent was asked for");
+    let ready = ready_at.with(|state| state.expect("the agent was asked for"));
     let log = w.store.list_events(thread.id, 0, 10).await.unwrap();
     let first = log.first().expect("the message");
     assert!(
@@ -899,7 +896,7 @@ async fn a_first_message_is_stamped_when_the_agent_is_ready_and_not_before_the_w
 async fn a_fork_message_is_stamped_when_the_agent_is_ready_and_not_before_the_wait() {
     let w = World::new();
     let parent = answered_coder(&w).await;
-    let ready_at = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let ready_at = std::sync::Arc::new(orch_cell::Cell::new(None));
     let app = app_with(
         &w,
         Slow {
@@ -929,7 +926,7 @@ async fn a_fork_message_is_stamped_when_the_agent_is_ready_and_not_before_the_wa
         )
         .await
         .unwrap();
-    let ready = ready_at.lock().unwrap().expect("the agent was asked for");
+    let ready = ready_at.with(|state| state.expect("the agent was asked for"));
     let log = w.store.list_events(made.thread.id, 0, 50).await.unwrap();
     let message = log
         .iter()

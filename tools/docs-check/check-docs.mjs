@@ -350,10 +350,18 @@ if (fs.existsSync(path.join(root, indexRel))) {
 // The split of the two docs trees (ADR 0113): every file under .agents/docs/ pairs with the page at the
 // same relative path under docs/, and each links the other. A pair with one side missing, or with a link
 // only one way, is a page whose reader cannot reach the other half.
-// Two files are agents' only, with no page under docs/, because they hold procedure rather than an answer
-// (the scenarios' assertions and the invariants to check). A new file under .agents/docs/ must either pair
+// Six files are agents' only, with no page under docs/, because they hold procedure and evidence rather than an
+// answer (the scenarios' assertions, the invariants to check, and the four reference pages ADR 0116 moved out of
+// CLAUDE.md). A new file under .agents/docs/ must either pair
 // with a page for people or be named here, so the choice is made rather than forgotten.
-const AGENT_ONLY = new Set(['scenarios.md', 'invariants.md']);
+const AGENT_ONLY = new Set([
+  'scenarios.md',
+  'invariants.md',
+  'reference/layout.md',
+  'reference/skills.md',
+  'reference/development-agents.md',
+  'reference/working-rules.md',
+]);
 const agentsDocs = path.join(root, '.agents', 'docs');
 if (fs.existsSync(agentsDocs)) {
   for (const file of markdownFiles(agentsDocs)) {

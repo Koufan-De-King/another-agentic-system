@@ -155,12 +155,33 @@ injector:
     # How long Authorino may cache one run's lease, keyed by run id. The lease itself is at most 30 s; a larger TTL
     # is refused.
     cacheTtlSecs: 30
+  # The header the injector stamps the person's account id into, upstream only. A client's own copy is replaced. A
+  # production gateway strips `x-account-id` from every request at its edge, so there set another name (for example
+  # `x-injected-account`) and have the gateway read it. Lower case, an HTTP header name.
+  accountHeader: x-account-id
+  # Who may call the injector. `tokenReview` (the default): Authorino asks Kubernetes whether the caller's projected
+  # service-account token carries an audience of `authorino.audiences`; the agent sends it as `Authorization`.
+  # `anonymous` (the bridge of ADR 0101, amended 2026-11-30): the agent sends `X-Run-Id` and no `Authorization`, which
+  # is what adam's `MODEL_AUTH=injector` does, and a NetworkPolicy on the injector's Envoy pods admits only the agents'
+  # namespace. The run id then names the lease alone; it is an opaque capability, not a secret. The orchestrator's own
+  # model calls do not go through the injector in this mode (they carry no run id): its `model.baseUrl` is its own.
+  agentIdentity:
+    mode: tokenReview
+    anonymous:
+      # The namespace of the agents' pods. Empty: refused, a policy that admits every namespace is worse than none.
+      namespace: ""
+      # Optional pod labels inside that namespace. Empty: every pod of the namespace.
+      matchLabels: {}
+  # The namespace Envoy Gateway runs the injector Gateway's proxy pods in, where the policy of `anonymous` is made. It is
+  # Envoy Gateway's own namespace unless the deployment runs it in the Gateway's.
+  envoyNamespace: envoy-gateway-system
   # The person's balance, read at every model call from the usage ledger (ADR 0084 decision 7; the ledger is
   # the deployment's own): `GET <url>/budget/v1/remaining?account_id=<the lease's accountId>`, a READ that never debits.
-  # Required when the injector is on: a model call whose balance nobody read is a model call nobody pays for.
+  # OPTIONAL (ADR 0101, amended 2026-11-30): with an empty `url` the injector reads no balance and renders no budget
+  # lookup, no 402 filter and no ledger secret; the model gateway's own limiter is then the one check.
   budget:
-    # The ledger's budget listener, http or https, with a host and no credential, query or fragment. Empty: refused.
-    # An account the ledger has never seen answers 200 with a zero balance, which is the zero this chart refuses.
+    # The ledger's budget listener, http or https, with a host and no credential, query or fragment. Empty: no budget read.
+    # An account the ledger has never seen answers 200 with a zero balance, which the 402 filter refuses.
     url: ""
     # The AWS property of the shared secret that listener requires, read into a Secret and presented by Authorino as
     # `Authorization: Bearer` (its `sharedSecretRef` has no other place). Never a value.
@@ -189,7 +210,7 @@ orchestrator:
     repository: ghcr.io/vymalo/another-agentic-system/orchestrator
     # Bumped on every green build of main by .github/workflows/orchestrator.yml (`sha-<7 hex>`).
     # A plain key, so deploy/chart/bump-tag.sh can edit it.
-    tag: sha-68b0ed2
+    tag: sha-4819167
     pullPolicy: IfNotPresent
   # Processes of role `all`. 1 (default): `Recreate`, nothing else rendered. 2 or more: a RollingUpdate (maxUnavailable 0, maxSurge 1) and a
   # PodDisruptionBudget (maxUnavailable 1), no HPA (the owner's decision, 2026-11-28). Refused unless `artifacts.store: s3` (the directory store is
@@ -236,11 +257,11 @@ orchestrator:
       tokenProperty: ""
   # A person's own agents on the platform (ADR 0022, ANR-806; docs/api/config.md, "provisioner"; ANR-1655). OFF with an empty `url`:
   # nothing is rendered and the configuration has no `provisioner` key. `url` is the Platform API, http or https, with a host and no
-  # credential, query or fragment. `kinds` names the agents made per person (`coder`, `workspace`, `factory`), each once, and `forms`
+  # credential, query or fragment. `kinds` names the agents made per person (only `coder`: the workspace and factory kinds were removed 2026-11-30), each once, and `forms`
   # gives each kind the platform's own agent form (its `AgentForm` without `name`, `owner`, `account` and `suspend`): rendered as
   # written, so a key the platform does not know is its refusal, not this chart's. A message to an agent whose id or alias is the
-  # kind's prefix (`agents` below) is what makes that person's agent of the kind, so `factory` in `kinds` needs an entry or alias
-  # `factory` there. Needs `auth.userClaim: sub` (an agent's account is the person's `sub`) and an `orchestrator.image.tag` whose
+  # kind's prefix (`agents` below) is what makes that person's agent of the kind, so `coder` in `kinds` needs an entry or alias
+  # `coder` there. Needs `auth.userClaim: sub` (an agent's account is the person's `sub`) and an `orchestrator.image.tag` whose
   # build has the feature `provisioner-platform` (a build without it exits 78).
   provisioner:
     url: ""
@@ -259,6 +280,30 @@ orchestrator:
     # Seconds one request to the platform may take, 1 to 60; seconds to wait for a made or resumed agent to be ready, 1 to 600.
     requestTimeoutSecs: 5
     readyTimeoutSecs: 120
+    # The pod's identity for the Kubernetes auth method of OpenBao (ANR-810, ADR 0041 amended 2026-11-29). Nothing here is rendered
+    # unless `url` is set: the pod keeps `automountServiceAccountToken: false` and its default service account. With the provisioner
+    # on, the pod runs as `serviceAccount.name` (OpenBao's role binds `<namespace>/<name>`, e.g. `aas-orchestrator/orchestrator`) and
+    # mounts ONE projected token, for `token.audience`, at /var/run/secrets/provisioner-openbao/token (narrower than automounting the
+    # API token: one audience, short life, rotated by the kubelet). The chart writes `credentials.serviceAccountTokenFile` to that
+    # path itself and refuses a value of yours (the file the config names must be the file that is mounted).
+    serviceAccount:
+      # Make the ServiceAccount. `false`: it exists already (the deployer's) and only its name is used.
+      create: true
+      name: orchestrator
+      # Annotations of the ServiceAccount made here (a cloud role, say).
+      annotations: {}
+    token:
+      # The `aud` of the projected token: the `audience` of OpenBao's Kubernetes auth role (the role `credentials.authRole`).
+      audience: openbao
+      # 600 to 86400; the kubelet renews the file at 80 % of it and the orchestrator reads it at each login.
+      expirationSeconds: 3600
+    # CA bundles (PEM) to mount from a ConfigMap or a Secret of the release's namespace, at the absolute path the configuration names:
+    # `credentials.caFile` (OpenBao's certificate) and `credentials.serverCaFile` (the platform's listener) are written as given and
+    # nothing else puts a file there. Each entry is `{ configMap | secret: <name>, key: <key>, path: <absolute file path> }`; one
+    # of `configMap` and `secret`, a path no other mount uses, and every `caFile` / `serverCaFile` must be one of the paths (a path with
+    # no mount is refused) and every path named by one of them (a bundle nothing reads is refused). The files are read at startup
+    # and a subPath mount does not follow a change of the object: restart the pod (`podAnnotations`) to take a new bundle.
+    caBundles: []
   # The internal listener the run routes are served on (ADR 0084 decision 5, card ANR-378): a second port that no edge
   # routes, for the credential broker's run routes (`POST /internal/runs`, `DELETE /internal/runs/{run}`,
   # `GET /internal/runs/{run}/lease`, ANR-147a). OFF by default, and the orchestrator serves nothing there until it is on:
@@ -467,6 +512,10 @@ orchestrator:
       tools: [web_search, fetch]
       agents: []
       timeoutSecs: 60
+      # The MCP revision the server speaks: "legacy" (opens with `initialize`) or "2026-07-28" (opens with `server/discover`, no
+      # fallback). EMPTY: the key is left out and the orchestrator's own default, legacy, applies (an image from before the key
+      # refuses it). A server that speaks only 2026-07-28, as foundya does, refuses `initialize`: set "2026-07-28" for it. Quote it.
+      protocol: ""
     # Context7's hosted MCP server, reached directly over https with `Authorization: Bearer <key>`
     # (`externalSecrets.properties.context7ApiKey`). Verified 2026-10-04 (README.md, "Web search and Context7").
     context7:
@@ -478,6 +527,8 @@ orchestrator:
       tools: [resolve-library-id, query-docs]
       agents: []
       timeoutSecs: 60
+      # As `websearch.protocol`. Context7's hosted server is left on the default.
+      protocol: ""
   resources:
     requests:
       cpu: 100m
@@ -569,7 +620,7 @@ web:
     repository: ghcr.io/vymalo/another-agentic-system/web
     # Bumped by .github/workflows/web.yml. The image is built with NEXT_PUBLIC_SIGN_IN_PATH=/oauth2/start,
     # which Next inlines at build time: images before the one of this chart's first release have none.
-    tag: sha-e981ba4
+    tag: sha-a11f8e9
     pullPolicy: IfNotPresent
   replicas: 1
   resources:

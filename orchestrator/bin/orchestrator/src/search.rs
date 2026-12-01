@@ -421,11 +421,11 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    struct Captured(std::sync::Arc<orch_cell::Cell<Vec<u8>>>);
 
     impl std::io::Write for Captured {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
+            self.0.with(|state| state.extend_from_slice(buf));
             Ok(buf.len())
         }
 
@@ -509,12 +509,12 @@ mod tests {
                 .finish(),
         );
         warn_when_unindexed(&store).await;
-        let quiet = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        let quiet = String::from_utf8(captured.0.with(|state| state.clone())).unwrap();
         assert!(quiet.is_empty(), "an indexed store says nothing: {quiet}");
 
         store.forget_search_index();
         warn_when_unindexed(&store).await;
-        let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        let log = String::from_utf8(captured.0.with(|state| state.clone())).unwrap();
         assert_eq!(log.lines().count(), 1, "{log}");
         assert!(log.contains("WARN"), "{log}");
         assert!(log.contains("unindexed_threads=3"), "{log}");

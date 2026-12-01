@@ -8,8 +8,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+
+use orch_cell::OnceCell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::rand::SystemRandom;
@@ -99,8 +101,10 @@ impl Generation {
 }
 
 fn generations() -> &'static (Generation, Generation) {
-    static KEYS: OnceLock<(Generation, Generation)> = OnceLock::new();
-    KEYS.get_or_init(|| (Generation::make("pub"), Generation::make("unpub")))
+    static KEYS: OnceCell<(Generation, Generation)> = OnceCell::const_new();
+    orch_cell::get_or_init(&KEYS, || {
+        (Generation::make("pub"), Generation::make("unpub"))
+    })
 }
 
 /// What signs a token's signing input.

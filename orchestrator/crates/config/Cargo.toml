@@ -9,6 +9,7 @@ description = "The orchestrator's configuration file (ADR 0034): the typed keys,
 readme = "README.md"
 
 [dependencies]
+orch-cell.workspace = true
 jsonschema.workspace = true
 schemars.workspace = true
 secrecy.workspace = true

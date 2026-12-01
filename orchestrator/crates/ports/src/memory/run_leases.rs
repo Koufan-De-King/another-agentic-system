@@ -1,8 +1,8 @@
 //! [`RunLeases`] in memory: the bindings in a map and the deployment's tokens by model name.
 //! Behind the `testkit` feature, like the other memory ports.
 
+use orch_cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -62,7 +62,7 @@ fn cutoff(now: Timestamp, retention: Duration) -> Timestamp {
 #[derive(Debug)]
 pub struct MemoryRunLeases {
     tokens: BTreeMap<String, ToolSecret>,
-    bindings: Mutex<BTreeMap<RunId, Entry>>,
+    bindings: Cell<BTreeMap<RunId, Entry>>,
     retention: Duration,
 }
 
@@ -77,7 +77,7 @@ impl MemoryRunLeases {
     pub fn new(tokens: BTreeMap<String, ToolSecret>) -> Self {
         MemoryRunLeases {
             tokens,
-            bindings: Mutex::new(BTreeMap::new()),
+            bindings: Cell::new(BTreeMap::new()),
             retention: ACCOUNT_TOMBSTONE,
         }
     }
@@ -98,54 +98,55 @@ impl MemoryRunLeases {
     /// The **live** binding of `run`, if any: what the orchestrator's call left, for a test to
     /// assert. A run that ended has none, whatever its tombstone says.
     pub fn binding(&self, run: &RunId) -> Option<RunBinding> {
-        self.bindings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(run)
-            .filter(|entry| entry.ended_at.is_none())
-            .map(|entry| entry.binding.clone())
+        self.bindings.with(|state| {
+            state
+                .get(run)
+                .filter(|entry| entry.ended_at.is_none())
+                .map(|entry| entry.binding.clone())
+        })
     }
 }
 
 impl RunLeases for MemoryRunLeases {
     async fn bind(&self, binding: RunBinding) -> Result<(), RunLeaseError> {
-        let mut bindings = self.bindings.lock().unwrap_or_else(PoisonError::into_inner);
-        // A run is bound once: the same binding again is idempotent, and a run that ended is made
-        // live again only by the same binding; anything else is a conflict.
-        admit(&mut bindings, &binding)?;
-        bindings.insert(
-            binding.run.clone(),
-            Entry {
-                binding,
-                ended_at: None,
-            },
-        );
-        Ok(())
+        self.bindings.with(|bindings| {
+            // A run is bound once: the same binding again is idempotent, and a run that ended is made
+            // live again only by the same binding; anything else is a conflict.
+            admit(bindings, &binding)?;
+            bindings.insert(
+                binding.run.clone(),
+                Entry {
+                    binding,
+                    ended_at: None,
+                },
+            );
+            Ok(())
+        })
     }
 
     async fn unbind(&self, run: &RunId) -> Result<(), RunLeaseError> {
         let now = Timestamp::now();
         let keep_after = cutoff(now, self.retention);
-        let mut bindings = self.bindings.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = bindings.get_mut(run) {
-            entry.ended_at.get_or_insert(now);
-        }
-        // The boundary is the same everywhere: a tombstone is answered while `ended_at > keep_after`
-        // (see `account`) and swept once `ended_at <= keep_after`, so with a bound of zero the run
-        // that just ended is already gone and no person outlives it.
-        bindings.retain(|_, entry| entry.ended_at.is_none_or(|ended| ended > keep_after));
-        Ok(())
+        self.bindings.with(|bindings| {
+            if let Some(entry) = bindings.get_mut(run) {
+                entry.ended_at.get_or_insert(now);
+            }
+            // The boundary is the same everywhere: a tombstone is answered while `ended_at > keep_after`
+            // (see `account`) and swept once `ended_at <= keep_after`, so with a bound of zero the run
+            // that just ended is already gone and no person outlives it.
+            bindings.retain(|_, entry| entry.ended_at.is_none_or(|ended| ended > keep_after));
+            Ok(())
+        })
     }
 
     async fn lease(&self, run: &RunId, caller: &RunCaller) -> Result<RunLease, RunLeaseError> {
-        let binding = self
-            .bindings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(run)
-            .filter(|entry| entry.ended_at.is_none())
-            .map(|entry| entry.binding.clone())
-            .ok_or(RunLeaseError::NotBound)?;
+        let binding = self.bindings.with(|state| {
+            state
+                .get(run)
+                .filter(|entry| entry.ended_at.is_none())
+                .map(|entry| entry.binding.clone())
+                .ok_or(RunLeaseError::NotBound)
+        })?;
         let now = Timestamp::now();
         if binding.expires_at <= now {
             return Err(RunLeaseError::Expired);
@@ -176,14 +177,13 @@ impl RunLeases for MemoryRunLeases {
             return Err(RunLeaseError::NotBound);
         }
         let keep_after = cutoff(Timestamp::now(), self.retention);
-        let person: UserId = self
-            .bindings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(run)
-            .filter(|entry| entry.ended_at.is_none_or(|ended| ended > keep_after))
-            .map(|entry| entry.binding.person.clone())
-            .ok_or(RunLeaseError::NotBound)?;
+        let person: UserId = self.bindings.with(|state| {
+            state
+                .get(run)
+                .filter(|entry| entry.ended_at.is_none_or(|ended| ended > keep_after))
+                .map(|entry| entry.binding.person.clone())
+                .ok_or(RunLeaseError::NotBound)
+        })?;
         account_of(&person)
     }
 }
@@ -191,21 +191,22 @@ impl RunLeases for MemoryRunLeases {
 /// The binding store in memory, for the broker's tests.
 #[derive(Debug, Default)]
 pub struct MemoryRunBindingStore {
-    bindings: Mutex<BTreeMap<RunId, Entry>>,
+    bindings: Cell<BTreeMap<RunId, Entry>>,
 }
 
 impl crate::RunBindingStore for MemoryRunBindingStore {
     async fn upsert(&self, binding: &RunBinding) -> Result<(), RunLeaseError> {
-        let mut bindings = self.bindings.lock().unwrap_or_else(PoisonError::into_inner);
-        admit(&mut bindings, binding)?;
-        bindings.insert(
-            binding.run.clone(),
-            Entry {
-                binding: binding.clone(),
-                ended_at: None,
-            },
-        );
-        Ok(())
+        self.bindings.with(|bindings| {
+            admit(bindings, binding)?;
+            bindings.insert(
+                binding.run.clone(),
+                Entry {
+                    binding: binding.clone(),
+                    ended_at: None,
+                },
+            );
+            Ok(())
+        })
     }
 
     async fn end(
@@ -214,23 +215,23 @@ impl crate::RunBindingStore for MemoryRunBindingStore {
         ended_at: Timestamp,
         sweep_before: Timestamp,
     ) -> Result<(), RunLeaseError> {
-        let mut bindings = self.bindings.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = bindings.get_mut(run) {
-            entry.ended_at.get_or_insert(ended_at);
-        }
-        // `>` as in `person_of`: answered while `ended_at > sweep_before`, swept at or before it.
-        bindings.retain(|_, entry| entry.ended_at.is_none_or(|ended| ended > sweep_before));
-        Ok(())
+        self.bindings.with(|bindings| {
+            if let Some(entry) = bindings.get_mut(run) {
+                entry.ended_at.get_or_insert(ended_at);
+            }
+            // `>` as in `person_of`: answered while `ended_at > sweep_before`, swept at or before it.
+            bindings.retain(|_, entry| entry.ended_at.is_none_or(|ended| ended > sweep_before));
+            Ok(())
+        })
     }
 
     async fn get(&self, run: &RunId) -> Result<Option<RunBinding>, RunLeaseError> {
-        Ok(self
-            .bindings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(run)
-            .filter(|entry| entry.ended_at.is_none())
-            .map(|entry| entry.binding.clone()))
+        Ok(self.bindings.with(|state| {
+            state
+                .get(run)
+                .filter(|entry| entry.ended_at.is_none())
+                .map(|entry| entry.binding.clone())
+        }))
     }
 
     async fn person_of(
@@ -238,13 +239,12 @@ impl crate::RunBindingStore for MemoryRunBindingStore {
         run: &RunId,
         ended_after: Timestamp,
     ) -> Result<Option<UserId>, RunLeaseError> {
-        Ok(self
-            .bindings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(run)
-            .filter(|entry| entry.ended_at.is_none_or(|ended| ended > ended_after))
-            .map(|entry| entry.binding.person.clone()))
+        Ok(self.bindings.with(|state| {
+            state
+                .get(run)
+                .filter(|entry| entry.ended_at.is_none_or(|ended| ended > ended_after))
+                .map(|entry| entry.binding.person.clone())
+        }))
     }
 }
 

@@ -129,12 +129,13 @@ commented; the ones that matter:
 | `orchestrator.image.tag` | a `sha-<7>` | **bumped by CI**; `web.image.tag` too. A [release](#releases)'s packaged chart has `X.Y.Z` and a `digest` beside each instead (`release-pin.sh`); a version without its digest is refused |
 | `orchestrator.surfaces` | `[agui, thread-tools]` | others are refused until the edge routes them |
 | `orchestrator.agents.registry.url`, `.tokenProperty` | `""`, `""` | the platform's **agent registry** (`agents.registry.url` and `.token`, [config](../../docs/api/config.md#agents)) beside the agents file: the file's agents first, then the registry's. **OFF with an empty `url`**: no `registry` key is written. `tokenProperty` is the AWS property of the registry's bearer, mounted as a file and read as `{ file }`, never a value. Needs an `orchestrator.image.tag` whose build has `registry-platform` (otherwise exit 78). Refused: a URL with no property, a property with no URL, a URL that is not http or https with a host, or one with a credential, query or fragment |
-| `orchestrator.provisioner.url`, `.kinds`, `.forms`, `.credentials` | `""`, `[]`, `{}`, the workload certificate | a person's **own agents on the platform** ([ADR 0022](../../docs/decisions/0022-platform-provisions-agents-system-discovers-them.md), ANR-806, ANR-1655; [config](../../docs/api/config.md#provisioner)). **OFF with an empty `url`**: no `provisioner` key is written. `kinds` names the agents made per person (`coder`, `workspace`, `factory`), each once; `forms.<kind>` is the platform's own agent form (its `AgentForm` without `name`, `owner`, `account` and `suspend`), written as given; `credentials` is the deployment's workload certificate (`openbao-pki`), never a value. Needs `auth.userClaim: sub` and an `orchestrator.image.tag` whose build has `provisioner-platform` (otherwise exit 78). Refused: a URL that is not https with a host or that carries a credential, a kind outside the three or named twice, a kind with no form, a form for a kind that is not listed, a kind no agent in `agents` names (the message path needs it), `auth.userClaim` other than `sub`, the development credential, or an incomplete certificate (no address, no auth role, no PKI role, no SPIFFE id) |
+| `orchestrator.provisioner.url`, `.kinds`, `.forms`, `.credentials` | `""`, `[]`, `{}`, the workload certificate | a person's **own agents on the platform** ([ADR 0022](../../docs/decisions/0022-platform-provisions-agents-system-discovers-them.md), ANR-806, ANR-1655; [config](../../docs/api/config.md#provisioner)). **OFF with an empty `url`**: no `provisioner` key is written. `kinds` names the agents made per person (only `coder`), each once; `forms.<kind>` is the platform's own agent form (its `AgentForm` without `name`, `owner`, `account` and `suspend`), written as given; `credentials` is the deployment's workload certificate (`openbao-pki`), never a value. Needs `auth.userClaim: sub` and an `orchestrator.image.tag` whose build has `provisioner-platform` (otherwise exit 78). Refused: a URL that is not https with a host or that carries a credential, a kind other than `coder` or named twice, a kind with no form, a form for a kind that is not listed, a kind no agent in `agents` names (the message path needs it), `auth.userClaim` other than `sub`, the development credential, or an incomplete certificate (no address, no auth role, no PKI role, no SPIFFE id) |
+| `orchestrator.provisioner.serviceAccount.{create,name,annotations}`, `.token.{audience,expirationSeconds}`, `.caBundles` | `true`, `orchestrator`, `{}`; `openbao`, `3600`; `[]` | **the pod's identity for OpenBao and the CA files the certificate needs** (ANR-810, [ADR 0041](../../docs/decisions/0041-deployed-with-helm-on-kubernetes-secrets-by-externalsecret.md) amended 2026-11-29). **Nothing is rendered unless `provisioner.url` is set**: the default render has no service account, no `serviceAccountName`, no projected token and no CA mount, and the pod never automounts the API token. With the provisioner on, the pod runs as the service account `serviceAccount.name` (OpenBao's Kubernetes auth role binds `<namespace>/<name>`: `aas-orchestrator/orchestrator`; `create: false` leaves the object to you), and gets **one projected token** for `token.audience` (the `audience` of that OpenBao role) at `/var/run/secrets/provisioner-openbao/token`, renewed by the kubelet and read at each login. The chart writes `credentials.serviceAccountTokenFile` to that path itself and refuses a value of yours. The injector's model token (`injector.enabled`) is projected for the pod's service account too, so it is `orchestrator` then. `caBundles` is a list of `{ configMap or secret, key, path }`: each is mounted read-only (a `subPath` file) at the absolute `path`, which is what `credentials.caFile` or `serverCaFile` must name. Refused: a `caFile` or `serverCaFile` with no bundle at its path, a bundle no `caFile` or `serverCaFile` names, both or neither of `configMap` and `secret`, a relative or `..` path, a path inside a directory the pod already mounts, one path twice, `caBundles` with no `url`, a `credentials.serviceAccountTokenFile`, a name that is not a DNS name, an expiry outside 600 to 86400. The files are read at startup and a `subPath` mount does not follow a change of its object, so restart the pod (`podAnnotations`) to take a new bundle. *Proven on renders only* (`render-check.sh`, `tests/provisioner-identity.values.yaml`); OpenBao's role and the platform's CA are the deployer's |
 | `orchestrator.internal.enabled`, `.port` | `false`, `8081` | the credential broker's **run routes** (`POST /internal/runs`, `DELETE /internal/runs/{run}`, `GET /internal/runs/{run}/lease`, [ADR 0084](../../docs/decisions/0084-the-run-lease-the-broker-binds-a-run-and-lends-its-model-credential.md), cards ANR-378 and ANR-578) on a second port that **no Ingress and no edge route names**. It writes `server.internal` into the orchestrator's configuration, so the broker's router and **only** it is served there (no surface, no health); **OFF by default**, and a deployment turns it on only with an `orchestrator.image.tag` at or after the run routes' merge commit and a model endpoint whose key every lease answers. Refused: a port that is 8080 or outside 1025–65535, a non-boolean `enabled`, or `enabled` without `tokenProperty` |
 | `orchestrator.internal.tokenProperty`, `.agents` | `""`, `{}` | the **tokens of the run routes**: the AWS property of the orchestrator's own token (the bind and the unbind), and, per agent id, the property of the token it leases with. Read as files of the orchestrator's Secret, never as values of this chart. Refused: an empty property, a key that is not an agent id, an empty or non-string value, or two callers naming one property (the door would answer an agent as the orchestrator) |
 | `orchestrator.internal.meter.enabled`, `.tokenProperty`, `.namespace`, `.matchLabels` | `false`, `""`, `""`, `{}` | the operator's **pod-minute meter** ([ADR 0108](../../docs/decisions/0108-a-run-is-charged-to-the-identity-providers-sub-and-an-ended-run-is-still-answered-to-the-meter.md)): the one caller of `GET /internal/runs/{run}/account`. Writes `server.internal.meter` (a `{ file }` reference to the AWS property `tokenProperty`) and admits the meter's pods (its namespace and labels) to the port. **Refused: `enabled` with `auth.userClaim` other than `sub`** (the meter is answered the identity provider's `sub`, never an e-mail address), without a token property, a namespace or labels, with a token another caller already has, or without `orchestrator.internal.enabled` |
 | `orchestrator.internal.injector.enabled`, `.namespace`, `.matchLabels` | `false`, `""`, `{}` | whether the **injector's** pods (Authorino or Agent Router, S9) may reach that port to look a lease up. The orchestrator's own pods are always admitted (the bind). **Refused: `enabled` without a namespace or without labels** — a policy with an empty selector admits every pod of the namespace, which is worse than no policy. `enabled` also needs `orchestrator.internal.enabled` |
-| `injector.enabled`, `.gatewayClassName`, `.upstream.url`, `.model`, `.broker.*`, `.authorino.*` | `false`, `""`, `""`, `""`, `""`/`""`/`30`, `""`/`1`/`[]` | [the model-credential injector](#the-model-credential-injector-s9): Agent Router in front of the model endpoint, Envoy Gateway's gRPC external authorization and Authorino, off by default. The model key never reaches an agent: Authorino answers the run's lease from the broker and adds it upstream only. Every value is refused when missing; `injector.broker.tokenProperty` is an AWS property, never a value |
+| `injector.enabled`, `.gatewayClassName`, `.upstream.url`, `.model`, `.broker.*`, `.authorino.*` | `false`, `""`, `""`, `""`, `""`/`""`/`30`, `""`/`1`/`[]` | [the model-credential injector](#the-model-credential-injector-s9): Agent Router in front of the model endpoint, Envoy Gateway's gRPC external authorization and Authorino, off by default. The model key never reaches an agent: Authorino answers the run's lease from the broker and adds it upstream only. Every value but the balance is refused when missing; `injector.broker.tokenProperty` is an AWS property, never a value, and the orchestrator reads **the same property** as `server.internal.injector` (a `{ file }` reference, written only when `injector.enabled`): without that key the orchestrator knows no caller as the injector and every lease lookup is a `401` |
 | `orchestrator.replicas` | `1` | processes of role `all`; 2 or more needs `artifacts.store: s3` and no browser tokens, renders a RollingUpdate and a PodDisruptionBudget, never an HPA ([Several orchestrator replicas](#several-orchestrator-replicas)) |
 | `orchestrator.logLevel` | `info` | rendered as `RUST_LOG`, which **replaces** the orchestrator's default filter, for the image the chart pins. `orchestrator.logFilter` renders the same text as the file's `log.filter` (`docs/api/config.md`), for an image that knows the key: empty by default, because an image that predates the key refuses the file. The hard cutover (ANR-1651) makes the file's key the only one, with the image bump. The orchestrator adds **`rmcp=off`** to whatever it is, unless the value names `rmcp` (`info,rmcp=warn`): `info` runs as `info,rmcp=off`. `rmcp` is the MCP library, and it logs the words of the server it talks to (at `info`, the `instructions` of its handshake, which a stranger's server can use to say a lent bearer back) and the URL of a failed request. **Do not name `rmcp` where people add MCP servers** ([ADR 0046](../../docs/decisions/0046-people-add-their-own-mcp-servers-secrets-in-a-credential-broker.md), slice 5a review; [`orch-log-filter`](../../orchestrator/crates/log-filter/README.md)) |
 | `orchestrator.tasks.title.model`, `description.model` | `""` | the model's name at `model.baseUrl`; empty: off |
@@ -177,7 +178,7 @@ commented; the ones that matter:
 | `auth.browser.enabled`, `.clientId`, `.scope` | `false`, `another-agentic-web`, `openid email profile offline_access` | [tokens in the browser](#tokens-in-the-browser-adr-0054): the web signs in itself at the issuer as a public, DPoP-bound client, and the edge stops gating it. `false` (the render has no trace of it) until the Keycloak client is imported and the realm is set. Refused: as a string, with no client id, or a scope without `openid` |
 | `externalSecrets.*` | `ssegning-aws`, `prod/another-agentic/env`, 1 h | the store, the AWS secret, the property of each value |
 | `webSearch.enabled`, `webSearch.image.tag`, `webSearch.allowFrom`, `webSearch.egressExcept`, `egressExceptV6`, `webSearch.replicas`, `webSearch.resources` | `false`, `sha-0000000` (**bumped by CI** with the first image), the coder's pods (`app.kubernetes.io/instance: coder`), the private and special-purpose ranges, the same for IPv6, 1, 25m/64Mi and 256Mi | the [search pod](#web-search-and-context7); the placeholder tag is refused with `enabled: true` |
-| `orchestrator.toolServers.websearch.*`, `.context7.*` | `enabled: false` each; name, description, icon, `tools`, `agents` (empty: every agent), `timeoutSecs: 60`; Context7's `url`; websearch's `url` (empty: the chart's pod; a URL attaches another MCP search server, [ADR 0114](../../docs/decisions/0114-a-search-server-that-is-not-our-pod-is-attached-by-url.md)) | `toolServers` of the orchestrator's configuration: absent unless one is enabled |
+| `orchestrator.toolServers.websearch.*`, `.context7.*` | `enabled: false` each; name, description, icon, `tools`, `agents` (empty: every agent), `timeoutSecs: 60`, `protocol` (empty: left out, the orchestrator's `legacy`; `"legacy"` or `"2026-07-28"`, the MCP revision the server speaks); Context7's `url`; websearch's `url` (empty: the chart's pod; a URL attaches another MCP search server, [ADR 0114](../../docs/decisions/0114-a-search-server-that-is-not-our-pod-is-attached-by-url.md)) | `toolServers` of the orchestrator's configuration: absent unless one is enabled |
 | `externalSecrets.properties.braveApiKey`, `searchMcpToken`, `context7ApiKey` | `brave_api_key`, `search_mcp_token`, `context7_api_key` | the [three new properties](#the-aws-secret); read only by what is turned on |
 | `browser.enabled`, `.model`, `.contextWindow`, `.replicas`, `.resources` | `false`, `""` (= `chat.model`), `null`, `1` (anything else is refused), 50m/192Mi and 1Gi | [the browser agent](#the-browser-agent-adr-0057): adam-agent over `files/browser/` with the chart's adam image (`chat.image`); listed in the orchestrator's agents as `browser`, "Browser", unless `agents` lists that id. Off: nothing rendered |
 | `browser.obscura.image`, `.port`, `.resources` | `docker.io/h4ckf0r0day/obscura:0.2.4` by tag **and** digest, `9223`, 100m/256Mi and 1Gi | the sidecar; the port is the loopback port the folder's `mcp.json` names (change both or neither; 8080 is refused) |
@@ -1141,6 +1142,18 @@ externalSecrets:
   properties:
     searchMcpToken: foundya_token        # the AWS property that holds that server's bearer
 ```
+
+**The MCP revision of a server.** `orchestrator.toolServers.websearch.protocol` and `.context7.protocol` are the `protocol` of the entry in `toolServers` (`docs/api/config.md`): empty (the default) leaves the key out, so the orchestrator opens with `initialize` (`legacy`) and an image from before the key still starts; `"2026-07-28"` opens with `server/discover` and sends the revision with every request. **foundya speaks only `2026-07-28`**: its `initialize` is refused (`-32022 Unsupported protocol version`) and a call without the `MCP-Protocol-Version` header is refused (`-32020`), so attaching it by `url` needs `protocol: "2026-07-28"` (quote it). Any other value is refused at render. *Verified 2026-11-29* on the render (`tests/render-check.sh`); the orchestrator side is `crates/tools-mcp`'s `a_server_that_speaks_only_the_new_revision_refuses_the_old_handshake`.
+
+```yaml
+orchestrator:
+  toolServers:
+    websearch:
+      enabled: true
+      url: http://foundya.my-namespace.svc:8080/mcp
+      tools: [web_search]
+      protocol: "2026-07-28"
+```
  The AWS secret
 needs `search_mcp_token` for the pod (and `brave_api_key` with `provider: brave`), `search_mcp_token` for `websearch`, `context7_api_key` for `context7`.
 With none enabled the rendered configuration has **no `toolServers` key**, and the render is the one of a chart without this section.
@@ -1998,7 +2011,7 @@ What the chart renders when `injector.enabled` is true (values.yaml, `injector`)
 | `Backend`, `BackendTLSPolicy`, `AIServiceBackend`, `AIGatewayRoute` | the upstream from `injector.upstream.url`, and the route that selects it by `injector.modelHeader: injector.model`. With an `https` upstream the policy validates it against the system CA. |
 | `Authorino`, `AuthConfig` | the authorizer: a `kubernetesTokenReview` of the agent's service-account token, the broker lookup keyed by `X-Run-Id` and cached per run for at most `broker.cacheTtlSecs` (≤ 30 s, the lease), and `Authorization: Bearer {auth.metadata.lease.token}` plus `x-account-id: {auth.metadata.lease.accountId}` in `response.success.headers`. A lease with no token or no account id is denied, so a refused lookup never forwards an empty `Bearer` or an empty `x-account-id`. |
 | `SecurityPolicy` | `extAuth.grpc` to Authorino's Service, scoped to the **`HTTPRoute` Agent Router generates** from the `AIGatewayRoute` (same name), not to the whole Gateway. |
-| `ExternalSecret` | the injector's own broker token, from `injector.broker.tokenProperty` of the AWS secret. A property name, never a value. |
+| `ExternalSecret` | the injector's own broker token, from `injector.broker.tokenProperty` of the AWS secret. A property name, never a value. The orchestrator's own `ExternalSecret` reads the same property as `internal-injector-token`, which the configuration names as `server.internal.injector`. |
 
 `Authorization` and `x-account-id` are `plain.selector`s, never `plain.value`: Authorino v0.26.4 emits a static `plain.value` as
 a Go struct dump, not a string (*verified 2026-11-24* on v0.26.4), and the real case needs the lease's values anyway. Envoy
@@ -2028,7 +2041,7 @@ injector:
   model: deploy-model                         # the name the agents send in x-ai-eg-model
   broker:
     tokenProperty: injector_broker_token      # AWS property of the injector's own token
-  budget:
+  budget:                                     # optional: leave `url` empty for no balance read
     url: http://ledger.ledger.svc:8201          # the usage ledger's budget listener (a READ, never a debit)
     tokenProperty: injector_budget_token      # AWS property of the ledger's shared secret
 orchestrator:
@@ -2037,15 +2050,15 @@ orchestrator:
     tokenProperty: internal_orchestrator_token
 ```
 
-**The balance (ANR-669).** Every model call reads the person's balance from the ledger's budget read for the lease's
-account (`GET <budget.url>/budget/v1/remaining?account_id=…`), cached per account for `budget.cacheTtlSecs` (10 s; 1 to
-30, a longer one refused because a stale balance lets a person overspend). A balance the ledger could not answer is a
-`403`; zero, negative or an account the ledger does not know is a `402` with `{"error":"model_locked"}`. The `402` is an
-`EnvoyExtensionPolicy` Lua filter on the generated route, not an Authorino rule, because Authorino v0.26.4's denial
-status is one code for the whole authorization phase; [`docs/api/model-injector.md`](../../docs/api/model-injector.md)
-says which and why, and `dev/agent-router-spike/` proves it. **The deployment's EnvoyGateway resource must set
-`extensionApis.enableLua: true`**: v1.10 ships Lua policies disabled and reports the policy as `Invalid` otherwise. The
-injector adds no debit route and moves no money — the ledger settles what was spent, and the injector can only refuse.
+**The balance (ANR-669), optional since the bridge.** With `budget.url` set, every model call reads the person's balance from the ledger's budget read for the lease's account (`GET <budget.url>/budget/v1/remaining?account_id=…`).
+Authorino caches it per account for `budget.cacheTtlSecs`. That is 10 s by default, from 1 to 30. A longer time is refused, because a stale balance lets a person overspend.
+A balance the ledger could not answer is a `403`. A zero or negative balance, or an account the ledger does not know, is a `402` with `{"error":"model_locked"}`.
+An `EnvoyExtensionPolicy` Lua filter on the generated route gives the `402`, not an Authorino rule.
+Authorino v0.26.4 has one denial status for the whole authorization phase.
+[`docs/api/model-injector.md`](../../docs/api/model-injector.md) says why, and `dev/agent-router-spike/` proves it.
+**The deployment's EnvoyGateway resource must set `extensionApis.enableLua: true`** when the balance is on. Envoy Gateway v1.10 ships Lua policies disabled and reports the policy as `Invalid` otherwise.
+With `budget.url` empty none of this renders: no lookup, no filter, no balance header and no ledger secret. The model gateway's own limiter is then the one check.
+The injector adds no debit route and moves no money. The ledger settles what was spent, and the injector can only refuse.
 
 The agents then point at the injector, not at the model: `model.baseUrl` (and each agent's `MODEL_BASE_URL`) is
 `http://<fullname>-injector-envoy.<Envoy Gateway namespace>.svc/v1`. The Service name is pinned by `injector.envoyServiceName`
@@ -2053,12 +2066,33 @@ The agents then point at the injector, not at the model: `model.baseUrl` (and ea
 Authorino's pods automatically (`authorino-resource: <authorino name>`, the label its operator sets); **Authorino's own
 ingress** from Envoy Gateway's namespace is not rendered, so a cluster with a default-deny policy needs one rule there.
 
-**Fail closed.** With `injector.enabled` false nothing of this section is rendered and the render is byte-identical to
-before (`tests/render-check.sh`). With it true, the render is refused when `gatewayClassName`, `upstream.url`, `model`,
-the broker URL (or `orchestrator.internal.enabled`), `budget.url`, the token properties (with
-`externalSecrets.enabled`), a `cacheTtlSecs` above 30 (broker or budget) or a non-positive replica count is missing; an
-upstream or ledger URL that is not an `http`/`https` URL, or a ledger URL that carries a path, query or credential, is
-refused too.
+**Fail closed.** With `injector.enabled` false nothing of this section renders, and the render is byte-identical to before (`tests/render-check.sh`).
+With it true, the render is refused when any of these is missing:
+
+* `gatewayClassName`, `upstream.url` and `model`;
+* the broker URL (or `orchestrator.internal.enabled`);
+* the token properties, with `externalSecrets.enabled`;
+* a positive replica count.
+
+It is refused when a `cacheTtlSecs` is above 30, broker or budget.
+It is refused when the upstream or ledger URL is not an `http` or `https` URL.
+It is refused when the ledger URL carries a path, query or credential.
+
+**The bridge (ADR 0101, amended 2026-11-30).** The injector is the short path to the signed one.
+Three values make it fit a gateway that already limits spending:
+
+| Value | Default | What it does |
+|---|---|---|
+| `injector.agentIdentity.mode` | `tokenReview` | `anonymous` asks no token. The agent sends `X-Run-Id` and no `Authorization`, as adam's `MODEL_AUTH=injector` does (adam-rs ADR 0067). |
+| `injector.agentIdentity.anonymous.namespace`, `.matchLabels` | `""`, `{}` | With `anonymous`: the namespace (and optionally the pod labels) of the agents. A `NetworkPolicy` in `injector.envoyNamespace` admits only them to the injector's Envoy pods, on container port 10080. An empty namespace is refused. |
+| `injector.accountHeader` | `x-account-id` | The header that carries the lease's account id upstream. A production gateway strips `x-account-id` from clients, so set another name there, such as `x-injected-account`. |
+| `injector.budget.url` | `""` | Empty: no balance read, no 402 filter, no ledger secret. The model gateway's limiter is the one check. |
+
+In `anonymous` mode the run id alone names the lease, and the network is the only identity.
+Any pod of the admitted namespace can name any run id it knows, so admit the agents' namespace and nothing else.
+The orchestrator's own model calls carry no run id, so they do not go through the injector in this mode. Its `model.baseUrl` stays its own.
+The chart's `Authorino` instance reads only the `AuthConfig`s that carry the label `agentic.vymalo.com/authorino=<its name>`.
+Every other Authorino instance in the cluster must set its own `authConfigLabelSelectors` that leaves that label out, for example `!agentic.vymalo.com/authorino`. Without one it reads this chart's `AuthConfig` too.
 
 **What this does not cover yet, stated plainly.** None of it is run on a cluster by this chart's tests — only rendered
 (`tests/golden/injector.yaml`); the transport is proven separately by `dev/agent-router-spike/`, and its spike result above

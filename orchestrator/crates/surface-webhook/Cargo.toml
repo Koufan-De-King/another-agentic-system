@@ -9,6 +9,7 @@ description = "The webhook interaction surfaces: signed CI reports (POST /webhoo
 readme = "README.md"
 
 [dependencies]
+orch-cell.workspace = true
 orch-core.workspace = true
 orch-app.workspace = true
 orch-ports.workspace = true

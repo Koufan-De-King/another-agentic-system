@@ -1,0 +1,24 @@
+# Layered over examples/netcup.values.yaml by render-check.sh: the injector as the BRIDGE of ADR 0101 (amended 2026-11-30).
+# No budget read, the agents identified by NetworkPolicy and not by a token, and an account header the production gateway
+# does not strip. Not a deployment's values: see README.md, "The model-credential injector".
+auth:
+  userClaim: sub
+injector:
+  enabled: true
+  gatewayClassName: eg
+  upstream:
+    url: http://model.example.invalid:8080
+  model: injector-model
+  accountHeader: x-injected-account
+  agentIdentity:
+    mode: anonymous
+    anonymous:
+      namespace: agents
+      matchLabels:
+        app.kubernetes.io/part-of: adam
+  broker:
+    tokenProperty: injector_broker_token
+orchestrator:
+  internal:
+    enabled: true
+    tokenProperty: internal_orchestrator_token

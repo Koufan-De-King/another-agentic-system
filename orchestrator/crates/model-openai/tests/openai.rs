@@ -3,8 +3,9 @@
 //! bearer token, redirects, timeouts, size bounds).
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -38,11 +39,11 @@ enum Mode {
 }
 
 struct Stub {
-    mode: Mutex<Mode>,
-    body: Mutex<Option<Value>>,
-    authorization: Mutex<Option<String>>,
-    run_id: Mutex<Option<String>>,
-    paths: Mutex<Vec<String>>,
+    mode: Cell<Mode>,
+    body: Cell<Option<Value>>,
+    authorization: Cell<Option<String>>,
+    run_id: Cell<Option<String>>,
+    paths: Cell<Vec<String>>,
     hits: AtomicUsize,
     /// What the stub accepts as the credential; `None` accepts any (or none).
     key: Option<&'static str>,
@@ -57,23 +58,28 @@ fn completion(text: &str) -> Value {
 
 async fn chat(State(stub): State<Arc<Stub>>, headers: HeaderMap, body: String) -> Response {
     stub.hits.fetch_add(1, Ordering::SeqCst);
-    *stub.authorization.lock().unwrap() = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-    *stub.run_id.lock().unwrap() = headers
-        .get("x-run-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
-    *stub.body.lock().unwrap() = serde_json::from_str(&body).ok();
+    stub.authorization.with(|state| {
+        *state = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    });
+    stub.run_id.with(|state| {
+        *state = headers
+            .get("x-run-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    });
+    stub.body
+        .with(|state| *state = serde_json::from_str(&body).ok());
     if let Some(key) = stub.key {
         let want = format!("Bearer {key}");
-        let got = stub.authorization.lock().unwrap().clone();
+        let got = stub.authorization.with(|state| state.clone());
         if got.as_deref() != Some(want.as_str()) {
             return (StatusCode::UNAUTHORIZED, "no key").into_response();
         }
     }
-    let mode = stub.mode.lock().unwrap().clone();
+    let mode = stub.mode.with(|state| state.clone());
     match mode {
         Mode::Answer(text) => axum::Json(completion(&text)).into_response(),
         Mode::Body(text) => (
@@ -114,11 +120,11 @@ async fn chat(State(stub): State<Arc<Stub>>, headers: HeaderMap, body: String) -
 
 async fn serve(prefix: &str, key: Option<&'static str>) -> (Arc<Stub>, String) {
     let stub = Arc::new(Stub {
-        mode: Mutex::new(Mode::Answer("A title".to_owned())),
-        body: Mutex::new(None),
-        authorization: Mutex::new(None),
-        run_id: Mutex::new(None),
-        paths: Mutex::new(Vec::new()),
+        mode: Cell::new(Mode::Answer("A title".to_owned())),
+        body: Cell::new(None),
+        authorization: Cell::new(None),
+        run_id: Cell::new(None),
+        paths: Cell::new(Vec::new()),
         hits: AtomicUsize::new(0),
         key,
     });
@@ -131,7 +137,7 @@ async fn serve(prefix: &str, key: Option<&'static str>) -> (Arc<Stub>, String) {
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    stub.paths.lock().unwrap().push(path);
+    stub.paths.with(|state| state.push(path));
     (stub, format!("http://{addr}{prefix}"))
 }
 
@@ -174,12 +180,12 @@ async fn a_lease_is_sent_as_x_run_id_and_a_key_file_is_read_again_at_each_call()
 
     chat.complete(&ask).await.unwrap();
     assert_eq!(
-        stub.run_id.lock().unwrap().clone().as_deref(),
+        stub.run_id.get().as_deref(),
         Some("thread:t-1:title"),
         "the lease selector travels as X-Run-Id"
     );
     assert_eq!(
-        stub.authorization.lock().unwrap().clone().as_deref(),
+        stub.authorization.get().as_deref(),
         Some("Bearer first-token"),
         "the key file is the credential"
     );
@@ -188,7 +194,7 @@ async fn a_lease_is_sent_as_x_run_id_and_a_key_file_is_read_again_at_each_call()
     std::fs::write(&key, "second-token").unwrap();
     chat.complete(&ask).await.unwrap();
     assert_eq!(
-        stub.authorization.lock().unwrap().clone().as_deref(),
+        stub.authorization.get().as_deref(),
         Some("Bearer second-token")
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -203,7 +209,7 @@ struct Fixture {
 
 impl Fixture {
     fn set(&self, mode: Mode) {
-        *self.stub.mode.lock().unwrap() = mode;
+        self.stub.mode.with(|state| *state = mode);
     }
 }
 
@@ -247,7 +253,7 @@ impl ModelFixture for Fixture {
     }
 
     fn last_request(&self) -> Option<ChatRequest> {
-        let body = self.stub.body.lock().unwrap().clone()?;
+        let body = self.stub.body.with(|state| state.clone())?;
         let messages = body["messages"].as_array()?;
         let content = |role: &str| {
             messages
@@ -285,7 +291,7 @@ async fn the_request_is_a_non_streaming_chat_completion_with_the_bearer_token() 
     let m = model(&base, Some(SECRET), Duration::from_secs(5));
     assert_eq!(m.complete(&question()).await.unwrap(), "A title");
     assert_eq!(
-        stub.body.lock().unwrap().clone().unwrap(),
+        stub.body.with(|state| state.clone().unwrap()),
         json!({
             "model": "mock-title",
             "messages": [
@@ -297,7 +303,7 @@ async fn the_request_is_a_non_streaming_chat_completion_with_the_bearer_token() 
         })
     );
     assert_eq!(
-        stub.authorization.lock().unwrap().as_deref(),
+        stub.authorization.get().as_deref(),
         Some(format!("Bearer {SECRET}").as_str())
     );
 }
@@ -307,11 +313,11 @@ async fn an_endpoint_that_wants_no_key_is_sent_none() {
     let (stub, base) = serve("/v1", None).await;
     let m = model(&base, None, Duration::from_secs(5));
     m.complete(&question()).await.unwrap();
-    assert_eq!(*stub.authorization.lock().unwrap(), None);
+    assert_eq!(stub.authorization.get(), None);
     // an empty key is no key
     let m = model(&base, Some(""), Duration::from_secs(5));
     m.complete(&question()).await.unwrap();
-    assert_eq!(*stub.authorization.lock().unwrap(), None);
+    assert_eq!(stub.authorization.get(), None);
 }
 
 #[tokio::test]
@@ -335,7 +341,7 @@ async fn an_answer_without_text_is_a_protocol_error_that_can_be_retried() {
         "[]",
         "",
     ] {
-        *stub.mode.lock().unwrap() = Mode::Body(body.to_owned());
+        stub.mode.with(|state| *state = Mode::Body(body.to_owned()));
         let err = m.complete(&question()).await.unwrap_err();
         assert!(
             matches!(err, ModelError::Protocol { .. }),
@@ -355,7 +361,7 @@ async fn the_wait_an_endpoint_asks_for_is_passed_on_and_bounded() {
         (Some("Wed, 21 Oct 2026 07:28:00 GMT"), None),
         (None, None),
     ] {
-        *stub.mode.lock().unwrap() = Mode::RateLimit(header);
+        stub.mode.with(|state| *state = Mode::RateLimit(header));
         let err = m.complete(&question()).await.unwrap_err();
         assert_eq!(err.class(), ErrorClass::RateLimited);
         assert_eq!(err.retry_after(), want, "{header:?}");
@@ -366,7 +372,8 @@ async fn the_wait_an_endpoint_asks_for_is_passed_on_and_bounded() {
 async fn a_refusal_carries_the_endpoints_own_words_cut_and_never_the_request() {
     let (stub, base) = serve("/v1", None).await;
     let m = model(&base, Some(SECRET), Duration::from_secs(5));
-    *stub.mode.lock().unwrap() = Mode::Reject(format!("  no such   model\n{}", "x".repeat(1_000)));
+    stub.mode
+        .with(|state| *state = Mode::Reject(format!("  no such   model\n{}", "x".repeat(1_000))));
     let err = m.complete(&question()).await.unwrap_err();
     let ModelError::Rejected(text) = &err else {
         panic!("{err:?}")
@@ -383,7 +390,7 @@ async fn a_refusal_carries_the_endpoints_own_words_cut_and_never_the_request() {
 #[tokio::test]
 async fn a_redirect_is_never_followed_and_is_a_permanent_misconfiguration() {
     let (stub, base) = serve("/v1", None).await;
-    *stub.mode.lock().unwrap() = Mode::Redirect;
+    stub.mode.with(|state| *state = Mode::Redirect);
     let m = model(&base, Some(SECRET), Duration::from_secs(5));
     let err = m.complete(&question()).await.unwrap_err();
     assert!(matches!(err, ModelError::Rejected(_)), "{err:?}");
@@ -394,7 +401,7 @@ async fn a_redirect_is_never_followed_and_is_a_permanent_misconfiguration() {
 #[tokio::test]
 async fn an_endpoint_that_does_not_answer_in_time_is_unreachable_and_says_so_without_the_url() {
     let (stub, base) = serve("/v1", Some(SECRET)).await;
-    *stub.mode.lock().unwrap() = Mode::Hang;
+    stub.mode.with(|state| *state = Mode::Hang);
     let m = model(&base, Some(SECRET), Duration::from_millis(200));
     let err = m.complete(&question()).await.unwrap_err();
     assert!(matches!(err, ModelError::Unreachable { .. }), "{err:?}");
@@ -427,7 +434,7 @@ async fn an_endpoint_nobody_listens_on_is_unreachable() {
 #[tokio::test]
 async fn an_answer_over_the_bound_is_not_read() {
     let (stub, base) = serve("/v1", None).await;
-    *stub.mode.lock().unwrap() = Mode::Huge;
+    stub.mode.with(|state| *state = Mode::Huge);
     let m = model(&base, None, Duration::from_secs(5));
     let err = m.complete(&question()).await.unwrap_err();
     assert!(matches!(err, ModelError::Protocol { .. }), "{err:?}");
@@ -485,7 +492,9 @@ fn nothing_the_adapter_prints_has_the_key_or_the_address_in_it() {
 async fn each_request_goes_to_the_endpoint_it_names_with_that_endpoints_key_and_timeout() {
     let (default_stub, default_base) = serve("/v1", Some("key-default")).await;
     let (small_stub, small_base) = serve("/small/v1", Some("key-small")).await;
-    *small_stub.mode.lock().unwrap() = Mode::Answer("From the small endpoint".to_owned());
+    small_stub
+        .mode
+        .with(|state| *state = Mode::Answer("From the small endpoint".to_owned()));
     let chat = OpenAiChat::new([
         (
             "default".to_owned(),
@@ -521,11 +530,11 @@ async fn each_request_goes_to_the_endpoint_it_names_with_that_endpoints_key_and_
         "only the one named is asked"
     );
     assert_eq!(
-        small_stub.body.lock().unwrap().as_ref().unwrap()["model"],
+        small_stub.body.get().as_ref().unwrap()["model"],
         "small-model"
     );
     assert_eq!(
-        small_stub.authorization.lock().unwrap().as_deref(),
+        small_stub.authorization.get().as_deref(),
         Some("Bearer key-small")
     );
     assert_eq!(
@@ -534,13 +543,13 @@ async fn each_request_goes_to_the_endpoint_it_names_with_that_endpoints_key_and_
     );
     assert_eq!(default_stub.hits.load(Ordering::SeqCst), 1);
     assert_eq!(
-        default_stub.authorization.lock().unwrap().as_deref(),
+        default_stub.authorization.get().as_deref(),
         Some("Bearer key-default"),
         "the key of one endpoint never goes to another"
     );
 
     // each endpoint has its own timeout
-    *small_stub.mode.lock().unwrap() = Mode::Hang;
+    small_stub.mode.with(|state| *state = Mode::Hang);
     let err = chat.complete(&ask("small", "m")).await.unwrap_err();
     assert!(matches!(err, ModelError::Unreachable { .. }), "{err:?}");
 }

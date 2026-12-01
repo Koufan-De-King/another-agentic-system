@@ -92,7 +92,8 @@ mod keys;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use orch_cell::Cell;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jsonwebtoken::errors::ErrorKind;
@@ -319,7 +320,7 @@ struct Inner {
     retry_interval: Duration,
     stale_grace: Duration,
     fetcher: Fetcher,
-    state: Mutex<State>,
+    state: Cell<State>,
     dpop: Option<Dpop>,
 }
 
@@ -427,7 +428,7 @@ impl JwtAuth {
                 retry_interval: cfg.retry_interval,
                 stale_grace: cfg.stale_grace,
                 fetcher: Fetcher::new(http, source),
-                state: Mutex::new(State::default()),
+                state: Cell::new(State::default()),
                 dpop,
             }),
         })
@@ -439,11 +440,6 @@ fn unavailable() -> AuthError {
 }
 
 impl Inner {
-    fn state(&self) -> MutexGuard<'_, State> {
-        // A panic with the lock held (a spawn outside a runtime) leaves a state that was valid: nothing is half-written.
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Asks the issuer for its keys. Holds no lock: the state is touched after, by [`record`](Self::record).
     async fn fetch_keys(&self) -> Result<Parsed, String> {
         let document = self.fetcher.jwks().await.map_err(|e| e.to_string())?;
@@ -457,21 +453,22 @@ impl Inner {
     /// Records what came of the fetch that started at `started`, and ends it.
     fn record(&self, started: Instant, outcome: Result<Parsed, String>) {
         let (recovered, skipped, failed) = {
-            let mut state = self.state();
-            state.in_flight = None;
-            match outcome {
-                Ok(parsed) => {
-                    let recovered = state.last_failure.take().is_some();
-                    let skipped = parsed.skipped;
-                    state.keys = Some((Arc::new(parsed.set), started));
-                    (recovered, skipped, None)
+            self.state.with(|state| {
+                state.in_flight = None;
+                match outcome {
+                    Ok(parsed) => {
+                        let recovered = state.last_failure.take().is_some();
+                        let skipped = parsed.skipped;
+                        state.keys = Some((Arc::new(parsed.set), started));
+                        (recovered, skipped, None)
+                    }
+                    Err(cause) => {
+                        let first = state.last_failure.is_none();
+                        state.last_failure = Some(Instant::now());
+                        (false, 0, Some((cause, first)))
+                    }
                 }
-                Err(cause) => {
-                    let first = state.last_failure.is_none();
-                    state.last_failure = Some(Instant::now());
-                    (false, 0, Some((cause, first)))
-                }
-            }
+            })
         };
         if recovered {
             tracing::info!("the token issuer's keys can be fetched again");
@@ -528,30 +525,34 @@ impl Inner {
     /// - With no copy, or one past its grace, the request waits for the fetch that is running (it starts one
     ///   unless the last failed just now) and fails closed if there is still nothing to verify with.
     async fn current(self: &Arc<Self>) -> Result<Arc<KeySet>, AuthError> {
-        let wait = {
-            let mut state = self.state();
+        // `Err` is the answer already: a copy that verifies, or no way to get one
+        let step = self.state.with(|state| {
             if let Some((keys, at)) = &state.keys {
                 let age = at.elapsed();
                 if age < self.refresh_interval {
-                    return Ok(Arc::clone(keys));
+                    return Err(Ok(Arc::clone(keys)));
                 }
                 if age <= self.refresh_interval + self.stale_grace {
                     let keys = Arc::clone(keys);
                     if state.running().is_none() && !state.backing_off(self.retry_interval) {
-                        self.start_fetch(&mut state);
+                        self.start_fetch(state);
                     }
-                    return Ok(keys);
+                    return Err(Ok(keys));
                 }
             }
             match state.running() {
-                Some(wait) => wait,
-                None if state.backing_off(self.retry_interval) => return Err(unavailable()),
-                None => self.start_fetch(&mut state),
+                Some(wait) => Ok(wait),
+                None if state.backing_off(self.retry_interval) => Err(Err(unavailable())),
+                None => Ok(self.start_fetch(state)),
             }
+        });
+        let wait = match step {
+            Ok(wait) => wait,
+            Err(answer) => return answer,
         };
         finished(wait).await;
-        let state = self.state();
-        self.usable(&state).ok_or_else(unavailable)
+        self.state
+            .with(|state| self.usable(state).ok_or_else(unavailable))
     }
 
     /// The keys after a token named a `kid` that `seen` lacks: the fetch that is running, or one of its own
@@ -559,28 +560,32 @@ impl Inner {
     /// better keys. Only the request that names the unknown key waits. Never fails: without a better copy,
     /// `seen` is it.
     async fn after_unknown_kid(self: &Arc<Self>, seen: &Arc<KeySet>) -> Arc<KeySet> {
-        let wait = {
-            let mut state = self.state();
+        // `Err` is the answer already: someone else brought better keys
+        let step = self.state.with(|state| {
             if let Some((keys, _)) = &state.keys
                 && !Arc::ptr_eq(keys, seen)
             {
-                return Arc::clone(keys);
+                return Err(Arc::clone(keys));
             }
-            match state.running() {
+            Ok(match state.running() {
                 Some(wait) => Some(wait),
                 None => {
                     let recent = state
                         .last_attempt
                         .is_some_and(|at| at.elapsed() < self.kid_refetch_interval);
-                    (!recent).then(|| self.start_fetch(&mut state))
+                    (!recent).then(|| self.start_fetch(state))
                 }
-            }
+            })
+        });
+        let wait = match step {
+            Ok(wait) => wait,
+            Err(keys) => return keys,
         };
         if let Some(wait) = wait {
             finished(wait).await;
         }
-        let state = self.state();
-        self.usable(&state).unwrap_or_else(|| Arc::clone(seen))
+        self.state
+            .with(|state| self.usable(state).unwrap_or_else(|| Arc::clone(seen)))
     }
 
     /// What the library checks: the signature, then `exp` (required, and not past) and `nbf`, both with the
@@ -933,7 +938,9 @@ mod tests {
     /// task holds. Returns what a waiter waits on.
     fn flight_of(inner: &Arc<Inner>) -> (Flight, watch::Receiver<()>) {
         let (done, wait) = watch::channel(());
-        inner.state().in_flight = Some(wait.clone());
+        inner
+            .state
+            .with(|state| state.in_flight = Some(wait.clone()));
         let flight = Flight {
             inner: Arc::clone(inner),
             started: Instant::now(),
@@ -950,8 +957,7 @@ mod tests {
         let rt = runtime();
         let wait = {
             let _enter = rt.enter();
-            let mut state = inner.state();
-            inner.start_fetch(&mut state)
+            inner.state.with(|state| inner.start_fetch(state))
         };
         drop(rt);
         wait
@@ -973,36 +979,37 @@ mod tests {
         // The lock is held by the test, so a flight dropped on another thread blocks in `record`. Its sender must
         // outlive that: if it were dropped first, the waiter would wake while the outcome is still unwritten, find
         // the fetch "running" and no keys, and be told `Unavailable` for a fetch that was about to succeed.
-        let held = inner.state();
-        let (started, running) = std::sync::mpsc::channel();
-        let dropper = std::thread::spawn(move || {
-            started.send(()).unwrap();
-            drop(flight);
-        });
-        running.recv().unwrap();
         let rt = runtime();
-        let woke = rt
-            .block_on(async {
-                tokio::time::timeout(Duration::from_millis(400), waiter.changed()).await
-            })
-            .is_ok();
-        assert!(
-            !woke,
-            "a waiter woke while the outcome was not yet recorded"
-        );
-        assert!(
-            !dropper.is_finished(),
-            "the flight ended without the lock: it recorded nothing"
-        );
-
-        drop(held);
+        let (started, running) = tokio::sync::oneshot::channel();
+        let dropper = inner.state.with(|_held| {
+            let dropper = std::thread::spawn(move || {
+                started.send(()).unwrap();
+                drop(flight);
+            });
+            rt.block_on(running).unwrap();
+            let woke = rt
+                .block_on(async {
+                    tokio::time::timeout(Duration::from_millis(400), waiter.changed()).await
+                })
+                .is_ok();
+            assert!(
+                !woke,
+                "a waiter woke while the outcome was not yet recorded"
+            );
+            assert!(
+                !dropper.is_finished(),
+                "the flight ended without the lock: it recorded nothing"
+            );
+            dropper
+        });
         dropper.join().unwrap();
         rt.block_on(woken(wait));
         assert!(rt.block_on(waiter.changed()).is_err());
-        let state = inner.state();
-        assert!(state.last_failure.is_some(), "the failure is recorded");
-        assert!(state.in_flight.is_none(), "the fetch is over");
-        assert!(state.keys.is_none());
+        inner.state.with(|state| {
+            assert!(state.last_failure.is_some(), "the failure is recorded");
+            assert!(state.in_flight.is_none(), "the fetch is over");
+            assert!(state.keys.is_none());
+        })
     }
 
     #[tokio::test]
@@ -1016,10 +1023,11 @@ mod tests {
         assert!(task.await.unwrap_err().is_panic());
 
         woken(wait).await;
-        let state = inner.state();
-        assert!(state.last_failure.is_some(), "the panic is a failed fetch");
-        assert!(state.in_flight.is_none(), "and the fetch is over");
-        assert!(state.keys.is_none(), "and no keys were made up");
+        inner.state.with(|state| {
+            assert!(state.last_failure.is_some(), "the panic is a failed fetch");
+            assert!(state.in_flight.is_none(), "and the fetch is over");
+            assert!(state.keys.is_none(), "and no keys were made up");
+        })
     }
 
     #[test]
@@ -1027,20 +1035,23 @@ mod tests {
         let inner = state_of(&closed_port());
         let wait = fetch_that_never_ran(&inner);
         // No flight was ever made, so nothing was recorded: the handle is there and its sender is gone.
-        assert!(inner.state().in_flight.is_some());
-        assert!(inner.state().last_failure.is_none());
+        assert!(inner.state.with(|state| state.in_flight.is_some()));
+        assert!(inner.state.with(|state| state.last_failure.is_none()));
         assert!(wait.has_changed().is_err());
 
         runtime().block_on(async {
             woken(wait).await;
             assert!(
-                inner.state().running().is_none(),
+                inner.state.with(|state| state.running().is_none()),
                 "a fetch whose sender is gone is over"
             );
-            assert!(inner.state().in_flight.is_none(), "and it is cleared");
+            assert!(
+                inner.state.with(|state| state.in_flight.is_none()),
+                "and it is cleared"
+            );
         });
         assert!(
-            inner.state().last_failure.is_none(),
+            inner.state.with(|state| state.last_failure.is_none()),
             "a task that never ran records no failure"
         );
     }
@@ -1059,9 +1070,10 @@ mod tests {
         // The issuer refuses, so it is `Unavailable`, as it would be after any failed fetch. Only a fetch of its
         // own can have recorded that: the one that never ran recorded nothing.
         assert!(matches!(error, AuthError::Unavailable { .. }), "{error:?}");
-        let state = inner.state();
-        assert!(state.last_failure.is_some(), "a new fetch ran and failed");
-        assert!(state.in_flight.is_none());
+        inner.state.with(|state| {
+            assert!(state.last_failure.is_some(), "a new fetch ran and failed");
+            assert!(state.in_flight.is_none());
+        })
     }
 
     #[test]
@@ -1072,10 +1084,7 @@ mod tests {
         let inner = state_of(&format!("http://{}", issuer.local_addr().unwrap()));
         let rt = runtime();
         let (wait, _connection) = rt.block_on(async {
-            let wait = {
-                let mut state = inner.state();
-                inner.start_fetch(&mut state)
-            };
+            let wait = { inner.state.with(|state| inner.start_fetch(state)) };
             // The task has run, and holds its flight, once the issuer has been connected to.
             let give_up = Instant::now() + Duration::from_secs(5);
             let connection = loop {
@@ -1092,14 +1101,18 @@ mod tests {
             };
             (wait, connection)
         });
-        assert!(inner.state().in_flight.is_some(), "the fetch is running");
+        assert!(
+            inner.state.with(|state| state.in_flight.is_some()),
+            "the fetch is running"
+        );
 
         drop(rt);
         {
-            let state = inner.state();
-            assert!(state.in_flight.is_none(), "the fetch is over");
-            assert!(state.last_failure.is_some(), "and it is a failure");
-            assert!(state.keys.is_none());
+            inner.state.with(|state| {
+                assert!(state.in_flight.is_none(), "the fetch is over");
+                assert!(state.last_failure.is_some(), "and it is a failure");
+                assert!(state.keys.is_none());
+            })
         }
         runtime().block_on(woken(wait));
     }

@@ -13,7 +13,6 @@
 //! pattern must not be a way to stall the orchestrator.
 
 use std::borrow::Cow;
-use std::sync::LazyLock;
 
 use regex::{Regex, RegexSet};
 use serde_json::Value;
@@ -25,12 +24,7 @@ pub const REDACTED: &str = "[redacted]";
 /// `token`, `access_token`, `GITHUB_TOKEN`, `db-password` and `x-api-key` are all caught. An
 /// upload slot's id (`uploadId`, `upload_id`) is one: with the URL it is what lets an agent put a
 /// file in the bucket, and neither belongs in the log (uploads/v1).
-static SECRET_KEY: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)(authorization|api[-_]?key|apikey|token|secret|password|passwd|private[-_]?key|cookie|credentials?|upload[-_]?id)$",
-    )
-    .ok()
-});
+const SECRET_KEY_PATTERN: &str = r"(?i)(authorization|api[-_]?key|apikey|token|secret|password|passwd|private[-_]?key|cookie|credentials?|upload[-_]?id)$";
 
 /// The text rules: each pattern with its replacement, and the set of all the patterns, which one
 /// pass over a text uses to find the rules that apply (most text has none).
@@ -39,9 +33,16 @@ struct TextRules {
     rules: Vec<(Regex, &'static str)>,
 }
 
+// The compiled patterns are per-thread values, not process-wide statics: a `LazyLock` is a lock of `std`'s and this
+// crate has no async runtime to take another (ADR 0115). A thread compiles them once, on first use.
+thread_local! {
+    static SECRET_KEY: Option<Regex> = Regex::new(SECRET_KEY_PATTERN).ok();
+    static TEXT_RULES: TextRules = text_rules();
+}
+
 /// Text patterns, each with its replacement. Order matters only for the PEM block, which comes
 /// first so that what is inside it is not half-matched by a later rule.
-static TEXT_RULES: LazyLock<TextRules> = LazyLock::new(|| {
+fn text_rules() -> TextRules {
     let rules: [(&str, &str); 12] = [
         // a private key block; one that is cut before its END line is taken to the end of the text
         (
@@ -103,16 +104,19 @@ static TEXT_RULES: LazyLock<TextRules> = LazyLock::new(|| {
             .filter_map(|(pattern, with)| Regex::new(pattern).ok().map(|re| (re, *with)))
             .collect(),
     }
-});
+}
 
 /// Whether the JSON key `key` names a credential, so that whatever it holds is redacted.
 pub fn is_secret_key(key: &str) -> bool {
-    SECRET_KEY.as_ref().is_some_and(|re| re.is_match(key))
+    SECRET_KEY.with(|re| re.as_ref().is_some_and(|re| re.is_match(key)))
 }
 
 /// `text` with every credential-shaped part replaced. Borrowed when there was none.
 pub fn redact_text(text: &str) -> Cow<'_, str> {
-    let rules = &*TEXT_RULES;
+    TEXT_RULES.with(|rules| redact_with(rules, text))
+}
+
+fn redact_with<'a>(rules: &TextRules, text: &'a str) -> Cow<'a, str> {
     // one pass finds the rules that match at all; the others are not run. (A rule's replacement
     // cannot make another rule match what it did not match before, except the PEM block, which
     // is first, so the set's answer for the original text stays right.)

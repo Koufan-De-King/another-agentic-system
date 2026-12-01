@@ -3,10 +3,11 @@
 //! that it never writes to the source or deletes from either side.
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
+use orch_cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -510,7 +511,7 @@ struct Wrapped {
     calls: Arc<AtomicUsize>,
     /// How many times a file was read back.
     gets: Arc<AtomicUsize>,
-    puts: Arc<Mutex<Vec<ArtifactKey>>>,
+    puts: Arc<Cell<Vec<ArtifactKey>>>,
 }
 
 impl Wrapped {
@@ -533,7 +534,7 @@ impl ArtifactStore for Wrapped {
         if self.down {
             return Err(ArtifactError::unavailable("the file could not be written"));
         }
-        self.puts.lock().unwrap().push(*key);
+        self.puts.with(|state| state.push(*key));
         if self.forgets {
             return Ok(());
         }
@@ -590,7 +591,7 @@ impl ArtifactStore for Wrapped {
             return Err(ArtifactError::unavailable("the file could not be read"));
         }
         if let Some(what) = self.corrupt_head
-            && self.puts.lock().unwrap().is_empty()
+            && self.puts.with(|puts| puts.is_empty())
         {
             return Err(ArtifactError::Corrupt(what.to_owned()));
         }
@@ -663,7 +664,7 @@ async fn a_failure_of_the_source_does_not_count_towards_stopping_the_run() {
         (report.failed.len(), report.uploaded, report.not_attempted),
         (8, 1, 0)
     );
-    assert_eq!(target.puts.lock().unwrap().as_slice(), [good.0]);
+    assert_eq!(target.puts.get().as_slice(), [good.0]);
 }
 
 // ---- the check after a put is by content (review of #248, m1) --------------------------------------
@@ -758,7 +759,7 @@ async fn an_object_that_names_another_hash_under_the_key_is_not_the_file_and_is_
         (1, 1, 0),
         "{report:?}"
     );
-    assert_eq!(target.puts.lock().unwrap().as_slice(), [one.0]);
+    assert_eq!(target.puts.get().as_slice(), [one.0]);
 }
 
 #[tokio::test]
@@ -787,7 +788,7 @@ async fn an_object_the_target_cannot_describe_is_a_failure_of_the_target_with_it
             report.failed[0].reason
         );
         assert!(
-            target.puts.lock().unwrap().is_empty(),
+            target.puts.with(|state| state.is_empty()),
             "{what}: nothing is overwritten under a wrong message"
         );
     }
@@ -803,7 +804,7 @@ async fn an_object_the_target_cannot_describe_is_a_failure_of_the_target_with_it
     assert_eq!(report.failed.len(), 1, "{report:?}");
     assert_eq!(report.failed[0].kind, FailureKind::Target);
     assert!(report.failed[0].reason.contains("no content type"));
-    assert!(target.puts.lock().unwrap().is_empty());
+    assert!(target.puts.with(|state| state.is_empty()));
 }
 
 // ---- a directory that holds no file is not a success (review of #248, M3) ------------------------

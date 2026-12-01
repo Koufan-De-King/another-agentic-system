@@ -682,8 +682,8 @@ impl<S: tracing::Subscriber> Layer<S> for Statements {
 /// the thread that first reaches it, and a thread with none caches "never" for everybody. A global
 /// subscriber that records nothing makes it ask each thread's own default every time.
 async fn statements_of<F: std::future::Future>(work: F) -> (usize, F::Output) {
-    static GLOBAL: std::sync::Once = std::sync::Once::new();
-    GLOBAL.call_once(|| {
+    static GLOBAL: orch_cell::OnceCell<()> = orch_cell::OnceCell::const_new();
+    orch_cell::get_or_init(&GLOBAL, || {
         let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
     });
     let counted = Arc::new(AtomicUsize::new(0));

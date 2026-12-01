@@ -1,6 +1,7 @@
+use orch_cell::Cell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use jiff::{SignedDuration, Timestamp};
 use orch_core::Releases;
@@ -10,26 +11,27 @@ use crate::{Clock, IdGen};
 
 /// A settable clock. Clones share the same time.
 #[derive(Debug, Clone)]
-pub struct FixedClock(Arc<Mutex<Timestamp>>);
+pub struct FixedClock(Arc<Cell<Timestamp>>);
 
 impl FixedClock {
     /// A clock frozen at `at`.
     pub fn new(at: Timestamp) -> Self {
-        FixedClock(Arc::new(Mutex::new(at)))
+        FixedClock(Arc::new(Cell::new(at)))
     }
 
     /// Moves the clock forward.
     pub fn advance(&self, by: std::time::Duration) {
-        let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Ok(next) = now.checked_add(SignedDuration::try_from(by).unwrap_or_default()) {
-            *now = next;
-        }
+        self.0.with(|now| {
+            if let Ok(next) = now.checked_add(SignedDuration::try_from(by).unwrap_or_default()) {
+                *now = next;
+            }
+        })
     }
 }
 
 impl Clock for FixedClock {
     fn now(&self) -> Timestamp {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.get()
     }
 }
 

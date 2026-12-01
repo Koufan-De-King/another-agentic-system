@@ -48,12 +48,14 @@ spec:
 ---
 # Source: another-agentic-system/templates/injector.yaml
 # The injector's contract, and the only place the model credential and the caller's account are decided:
-#  1. authenticate the agent pod (a TokenReview of its service-account token);
+#  1. identify the agent: a TokenReview of its service-account token (`agentIdentity.mode: tokenReview`), or, in the
+#     bridge mode `anonymous`, nobody: the NetworkPolicy at the end of this file admits only the agents' pods;
 #  2. ask the broker's run-lease route for the run named by `X-Run-Id`, with the injector's own token;
 #  3. cache that answer per run for at most the lease;
-#  4. read the person's balance from the ledger's budget read, with the lease's account id and the injector's own
+#  4. (only with `injector.budget.url`) read the person's balance from the ledger's budget read, with the lease's account id and the injector's own
 #     secret — a READ, never a debit (ADR 0084 decision 7);
-#  5. add `Authorization`, `x-account-id` and `x-budget-remaining` upstream only. Envoy Gateway applies the
+#  5. add `Authorization`, the account header (`injector.accountHeader`, `x-account-id` by default) and, with a budget,
+#     `x-budget-remaining` upstream only. Envoy Gateway applies the
 #     ok_response headers and replaces a client-sent header of the same name (verified 2026-11-24: exactly one header
 #     at the upstream), so a client cannot choose its own balance either;
 #  6. deny when the lease carries no token or no account id, or when the balance could not be read. A refused lookup
@@ -88,6 +90,7 @@ metadata:
     app.kubernetes.io/component: injector
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/part-of: another-agentic-system
+    agentic.vymalo.com/authorino: "another-agentic-authorino"
 spec:
   hosts:
     - "*"
@@ -212,6 +215,10 @@ metadata:
     app.kubernetes.io/part-of: another-agentic-system
 spec:
   replicas: 1
+  # This instance reads the AuthConfigs that carry this label and no others, so it cannot load another instance's
+  # (which would answer a host it was never meant to) and, with the label selector set on the others, they cannot load
+  # this one's. An instance with no selector reads every AuthConfig of the cluster: set one on each other instance.
+  authConfigLabelSelectors: "agentic.vymalo.com/authorino=another-agentic-authorino"
   listener:
     tls:
       enabled: false

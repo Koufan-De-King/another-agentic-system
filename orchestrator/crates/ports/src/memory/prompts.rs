@@ -61,13 +61,7 @@ fn stored(row: &Row, own: bool) -> StoredPrompt {
     StoredPrompt::new(row.prompt.clone(), row.revision, row.updated_at, own)
 }
 
-impl MemoryStore {
-    fn shelf(&self) -> std::sync::MutexGuard<'_, PromptShelf> {
-        self.prompts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
+impl MemoryStore {}
 
 impl PromptStore for MemoryStore {
     async fn insert_prompt(
@@ -76,26 +70,27 @@ impl PromptStore for MemoryStore {
         prompt: &PromptDefinition,
         at: Timestamp,
     ) -> Result<StoredPrompt, PromptStoreError> {
-        let mut shelf = self.shelf();
-        if shelf.rows.contains_key(prompt.id()) {
-            return Err(PromptStoreError::Exists);
-        }
-        if shelf.name_taken(owner, None, prompt.name().as_str()) {
-            return Err(PromptStoreError::NameTaken);
-        }
-        if shelf.held(owner) >= MAX_PROMPTS {
-            return Err(PromptStoreError::TooMany { limit: MAX_PROMPTS });
-        }
-        let revision = shelf.next_revision();
-        let row = Row {
-            owner: owner.clone(),
-            prompt: prompt.clone(),
-            revision,
-            updated_at: at,
-        };
-        let out = stored(&row, true);
-        shelf.rows.insert(prompt.id().clone(), row);
-        Ok(out)
+        self.prompts.with(|shelf| {
+            if shelf.rows.contains_key(prompt.id()) {
+                return Err(PromptStoreError::Exists);
+            }
+            if shelf.name_taken(owner, None, prompt.name().as_str()) {
+                return Err(PromptStoreError::NameTaken);
+            }
+            if shelf.held(owner) >= MAX_PROMPTS {
+                return Err(PromptStoreError::TooMany { limit: MAX_PROMPTS });
+            }
+            let revision = shelf.next_revision();
+            let row = Row {
+                owner: owner.clone(),
+                prompt: prompt.clone(),
+                revision,
+                updated_at: at,
+            };
+            let out = stored(&row, true);
+            shelf.rows.insert(prompt.id().clone(), row);
+            Ok(out)
+        })
     }
 
     async fn get_prompt(
@@ -103,11 +98,12 @@ impl PromptStore for MemoryStore {
         viewer: &PromptViewer,
         id: &PromptId,
     ) -> Result<Option<StoredPrompt>, PromptStoreError> {
-        let shelf = self.shelf();
-        Ok(shelf
-            .rows
-            .get(id)
-            .and_then(|row| seen_by(row, viewer).map(|own| stored(row, own))))
+        self.prompts.with(|shelf| {
+            Ok(shelf
+                .rows
+                .get(id)
+                .and_then(|row| seen_by(row, viewer).map(|own| stored(row, own))))
+        })
     }
 
     async fn list_prompts(
@@ -117,39 +113,40 @@ impl PromptStore for MemoryStore {
         after: Option<&PromptId>,
         limit: u32,
     ) -> Result<PromptPage, PromptStoreError> {
-        let shelf = self.shelf();
-        let held = u32::try_from(shelf.held(&viewer.user)).unwrap_or(u32::MAX);
-        let mut visible = shelf
-            .rows
-            .iter()
-            .filter(|(id, _)| after.is_none_or(|a| *id > a))
-            .filter_map(|(_, row)| seen_by(row, viewer).map(|own| (row, own)))
-            .filter(|(_, own)| match scope {
-                PromptScope::Mine => *own,
-                PromptScope::Shared => !own,
-                PromptScope::All => true,
-            });
-        // a page is at most `PAGE`, whatever the caller asked for (the port's promise)
-        let take = usize::try_from(limit)
-            .unwrap_or(usize::MAX)
-            .min(orch_core::prompt::PAGE);
-        let items: Vec<PromptSummary> = visible
-            .by_ref()
-            .take(take)
-            .map(|(row, own)| PromptSummary {
-                id: row.prompt.id().clone(),
-                name: row.prompt.name().as_str().to_owned(),
-                title: row.prompt.title().to_owned(),
-                description: row.prompt.description().to_owned(),
-                variable_count: u8::try_from(row.prompt.variables().len()).unwrap_or(u8::MAX),
-                audience: own.then(|| row.prompt.audience().clone()),
-                own,
-                revision: row.revision,
-                updated_at: row.updated_at,
-            })
-            .collect();
-        let more = visible.next().is_some();
-        Ok(PromptPage { items, more, held })
+        self.prompts.with(|shelf| {
+            let held = u32::try_from(shelf.held(&viewer.user)).unwrap_or(u32::MAX);
+            let mut visible = shelf
+                .rows
+                .iter()
+                .filter(|(id, _)| after.is_none_or(|a| *id > a))
+                .filter_map(|(_, row)| seen_by(row, viewer).map(|own| (row, own)))
+                .filter(|(_, own)| match scope {
+                    PromptScope::Mine => *own,
+                    PromptScope::Shared => !own,
+                    PromptScope::All => true,
+                });
+            // a page is at most `PAGE`, whatever the caller asked for (the port's promise)
+            let take = usize::try_from(limit)
+                .unwrap_or(usize::MAX)
+                .min(orch_core::prompt::PAGE);
+            let items: Vec<PromptSummary> = visible
+                .by_ref()
+                .take(take)
+                .map(|(row, own)| PromptSummary {
+                    id: row.prompt.id().clone(),
+                    name: row.prompt.name().as_str().to_owned(),
+                    title: row.prompt.title().to_owned(),
+                    description: row.prompt.description().to_owned(),
+                    variable_count: u8::try_from(row.prompt.variables().len()).unwrap_or(u8::MAX),
+                    audience: own.then(|| row.prompt.audience().clone()),
+                    own,
+                    revision: row.revision,
+                    updated_at: row.updated_at,
+                })
+                .collect();
+            let more = visible.next().is_some();
+            Ok(PromptPage { items, more, held })
+        })
     }
 
     async fn replace_prompt(
@@ -159,28 +156,29 @@ impl PromptStore for MemoryStore {
         expected: PromptRevision,
         at: Timestamp,
     ) -> Result<StoredPrompt, PromptStoreError> {
-        let mut shelf = self.shelf();
-        match shelf.rows.get(prompt.id()) {
-            Some(row) if &row.owner == owner => {
-                if row.revision != expected {
-                    return Err(PromptStoreError::Conflict);
+        self.prompts.with(|shelf| {
+            match shelf.rows.get(prompt.id()) {
+                Some(row) if &row.owner == owner => {
+                    if row.revision != expected {
+                        return Err(PromptStoreError::Conflict);
+                    }
                 }
+                _ => return Err(PromptStoreError::NotFound),
             }
-            _ => return Err(PromptStoreError::NotFound),
-        }
-        if shelf.name_taken(owner, Some(prompt.id()), prompt.name().as_str()) {
-            return Err(PromptStoreError::NameTaken);
-        }
-        let revision = shelf.next_revision();
-        let row = Row {
-            owner: owner.clone(),
-            prompt: prompt.clone(),
-            revision,
-            updated_at: at,
-        };
-        let out = stored(&row, true);
-        shelf.rows.insert(prompt.id().clone(), row);
-        Ok(out)
+            if shelf.name_taken(owner, Some(prompt.id()), prompt.name().as_str()) {
+                return Err(PromptStoreError::NameTaken);
+            }
+            let revision = shelf.next_revision();
+            let row = Row {
+                owner: owner.clone(),
+                prompt: prompt.clone(),
+                revision,
+                updated_at: at,
+            };
+            let out = stored(&row, true);
+            shelf.rows.insert(prompt.id().clone(), row);
+            Ok(out)
+        })
     }
 
     async fn delete_prompt(
@@ -189,16 +187,17 @@ impl PromptStore for MemoryStore {
         id: &PromptId,
         expected: Option<PromptRevision>,
     ) -> Result<(), PromptStoreError> {
-        let mut shelf = self.shelf();
-        match shelf.rows.get(id) {
-            Some(row) if &row.owner == owner => {
-                if expected.is_some_and(|e| e != row.revision) {
-                    return Err(PromptStoreError::Conflict);
+        self.prompts.with(|shelf| {
+            match shelf.rows.get(id) {
+                Some(row) if &row.owner == owner => {
+                    if expected.is_some_and(|e| e != row.revision) {
+                        return Err(PromptStoreError::Conflict);
+                    }
                 }
+                _ => return Err(PromptStoreError::NotFound),
             }
-            _ => return Err(PromptStoreError::NotFound),
-        }
-        shelf.rows.remove(id);
-        Ok(())
+            shelf.rows.remove(id);
+            Ok(())
+        })
     }
 }
