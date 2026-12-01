@@ -143,7 +143,9 @@ crc = "3.4"
 # `orch-auth-jwt`'s tokens and the one TLS/crypto backend of this process.
 jsonwebtoken = { version = "11.1", default-features = false, features = ["aws_lc_rs"] }
 # The SQLite store (`orch-store-sqlite`, ADR 0076): the embedded engine and the file-system calls beside it.
-rusqlite = { version = "0.41.1", default-features = false, features = ["bundled"] }
+# A range, not one version (ADR 0076, status note of 2026-12-01): an application links one `sqlite3`, so the store
+# takes the `rusqlite` its other crates take. adam-rs's store asks for 0.41, the Servo engine 0.8 for 0.38.
+rusqlite = { version = ">=0.38, <0.42", default-features = false, features = ["bundled"] }
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 # Wall-clock time where the protocol needs it (`orch-platform-credentials-openbao`, `orch-provisioner-platform`);
 # the orchestrator's own time is `jiff`.

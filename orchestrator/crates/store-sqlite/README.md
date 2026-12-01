@@ -200,11 +200,17 @@ statement that can hit one, because what it means depends on the index.
 
 ## The bundled SQLite
 
-`rusqlite` is pinned to **0.41.1** with `bundled`, which is the minor adam-rs's `adam-store-sqlite`
-takes at our pin `5883708` (`libsqlite3-sys` 0.39.1, adam ADR 0053 decision 2), so an application
-that links both has **one `sqlite3` and one version of it**. That build bundles **SQLite 3.54.1**,
-which is at or after 3.35, the version `DELETE … RETURNING` needs (`PendingAuthorizations::take`)
-and that this store's `UPDATE … RETURNING` and `AS MATERIALIZED` already run on.
+`rusqlite` is any version from **0.38 to 0.41** with `bundled` (ADR 0076, status note of
+2026-12-01). An application links one `sqlite3`, so Cargo picks the version every crate of it
+accepts:
+- beside adam-rs's `adam-store-sqlite`, which takes 0.41 (`libsqlite3-sys` 0.39.1, adam ADR 0053
+  decision 2), it is 0.41;
+- beside the Servo engine 0.8, which takes 0.38 (`libsqlite3-sys` 0.36), it is 0.38.
+
+This workspace resolves 0.41.1, whose build bundles **SQLite 3.54.1**. Every version the range
+allows bundles SQLite 3.35 or later. `DELETE … RETURNING` needs 3.35
+(`PendingAuthorizations::take`), and this store's `UPDATE … RETURNING` and `AS MATERIALIZED` run
+on it too.
 `the_bundled_sqlite_is_at_least_three_thirty_five` in `src/schema.rs` is the proof,
 and a bump of `rusqlite` that lowered it fails that test rather than a statement in production.
 

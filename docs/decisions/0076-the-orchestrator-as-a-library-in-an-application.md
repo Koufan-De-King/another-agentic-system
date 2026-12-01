@@ -206,3 +206,18 @@ runs it and fails when the embedded build's normal dependency tree holds `axum`,
 The composition root does not yet choose the application's `ChatModel`, `SecretStore` or filesystem `ArtifactStore`, and
 E4 (local agents through `adam-engine` on adam's SQLite store), E5 (the target compile check and the size) and E6 (the
 minimum application version) are not built.
+
+### Status note, 2026-12-01: `rusqlite` is a range
+
+Decision 3 put `orch-store-sqlite` on the `rusqlite` minor adam-rs's store uses, so that an application links one
+`sqlite3`. An application can also link another crate with its own `rusqlite`. The desktop library of another-app links the
+Servo browser engine, and Servo 0.8.0, its latest release, takes `rusqlite ^0.38` in `servo-net` and `servo-storage`
+(*verified 2026-12-01*, crates.io). Cargo lets a build hold one `libsqlite3-sys`, so a store pinned to 0.41 cannot sit
+beside Servo.
+
+The store now accepts any `rusqlite` from 0.38 to 0.41 (`>=0.38, <0.42`), and Cargo picks the version every crate of
+the application accepts. Beside adam-rs's store that is still 0.41, so the aim of decision 3 holds. This workspace's lock
+stays on 0.41.1. `orch-store-sqlite` and `orch-embed` need no code change. *Verified 2026-12-01* at `dda65af3`: the same 300
+tests pass on 0.41.1 and on 0.38.0. `the_bundled_sqlite_is_at_least_three_thirty_five`
+still guards the oldest SQLite the statements need. Requested in #785.
+
