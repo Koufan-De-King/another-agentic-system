@@ -1,10 +1,16 @@
 //! A thread's projection, folded once and kept for the next request that reads the same thread
 //! (ANR-1701).
 //!
-//! Every request of this surface that projects a thread's log (a run, a connect) starts from
-//! [`Projector::new`] and folds the events one by one, so a thread with a long log paid for its
-//! whole history on every send and on every connect — every 60 seconds, for a viewer, since a
-//! stream ends at the deployment's lifetime (ADR 0082) and is reopened from its last `id:`.
+//! Every request of this surface that projects a thread's log started from [`Projector::new`] and
+//! folded the events one by one, so a thread with a long log paid for its whole history on every
+//! send — the path a person hits on every message.
+//!
+//! **What uses it today: the run path** (`run.rs`). The connect path still folds the log from the
+//! first event, because a stream's frames are written from the viewer's cursor, and a projection
+//! folded to the head cannot write the frames *before* that cursor: the preamble of a `mode=run`
+//! stream and the replay of a run both need the state as it was **at** the cursor, not at the
+//! head. Folding there is the remaining half of ANR-1701, and [`Snapshots::fold_until`] is the
+//! seam it will use.
 //!
 //! # What is kept
 //!
@@ -107,33 +113,23 @@ pub(crate) struct Snapshots {
 pub(crate) struct Folded {
     /// The projection of the log, folded to [`seq`](Self::seq).
     pub(crate) projector: Projector,
+    /// The cached prefix this fold started from, when it started from one: the projection **before**
+    /// the events in [`events`](Self::events) were applied. A caller that re-emits frames from an
+    /// earlier point (a replay of a run, a connect whose cursor is behind the head) needs the state
+    /// as it was *there*, not at the head — folding the tail onto the head's state would show the
+    /// head's answer for the earlier frames (ANR-1701).
+    pub(crate) prefix: Option<Projector>,
     /// The last `seq` folded (0 for a log with no events).
     pub(crate) seq: i64,
     /// The events read for this fold, oldest first: **the whole log** when the cache could not be
-    /// used, only those after the cached `seq` otherwise ([`whole`](Self::whole) says which).
+    /// used, only those after the cached `seq` otherwise ([`prefix`](Self::prefix) says which).
     pub(crate) events: Vec<Event>,
-    /// Whether [`events`](Self::events) is the whole log.
-    pub(crate) whole: bool,
 }
 
 impl Snapshots {
     /// An empty cache.
     pub(crate) fn new() -> Self {
         Self::default()
-    }
-
-    /// The `seq` the cache holds `record`'s projection at, when it may be used: the guard of
-    /// [`fold`](Self::fold), without folding anything. A caller that would only *read* the entry
-    /// (a connect whose cursor is behind it, which must fold from the start) asks this first, so
-    /// that it does not fold a log it is going to fold again.
-    pub(crate) fn checkpoint(&self, record: &ThreadRecord) -> Option<i64> {
-        let key = Key::of(record);
-        let inner = self.lock();
-        inner
-            .entries
-            .get(&key.id)
-            .filter(|entry| usable(&key, record, entry))
-            .map(|entry| entry.seq)
     }
 
     /// The thread's projection, folded to the thread's head: the cached one plus the events after
@@ -195,6 +191,8 @@ impl Snapshots {
                 (Projector::new(key.meta.clone()), 0, true)
             }
         };
+        // What the cache held, before the tail is applied: a replay starts from here.
+        let prefix = (!whole).then(|| projector.clone());
         let events = load_events_until(app, principal, record.id, after, at_most).await?;
         for event in &events {
             let _ = projector.apply(event, Audience::Viewer);
@@ -204,15 +202,19 @@ impl Snapshots {
             thread = %record.id,
             from = after,
             to = seq,
-            whole,
+            from_cache = !whole,
+            hits = self.hits.load(std::sync::atomic::Ordering::Relaxed),
+            misses = self.misses.load(std::sync::atomic::Ordering::Relaxed),
+            held = self.lock().entries.len(),
+            evicted = self.evicted.load(std::sync::atomic::Ordering::Relaxed),
             "a thread's log was folded"
         );
         self.put(key, seq, projector.clone());
         Ok(Folded {
             projector,
+            prefix,
             seq,
             events,
-            whole,
         })
     }
 
@@ -247,22 +249,6 @@ impl Snapshots {
             self.evicted
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-    }
-
-    /// How many folds were served from a cached prefix, and how many read the whole log.
-    pub(crate) fn counts(&self) -> (u64, u64) {
-        (
-            self.hits.load(std::sync::atomic::Ordering::Relaxed),
-            self.misses.load(std::sync::atomic::Ordering::Relaxed),
-        )
-    }
-
-    /// How many projections are held, and how many entries the bound has evicted.
-    pub(crate) fn held(&self) -> (usize, u64) {
-        (
-            self.lock().entries.len(),
-            self.evicted.load(std::sync::atomic::Ordering::Relaxed),
-        )
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {

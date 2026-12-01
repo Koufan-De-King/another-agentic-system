@@ -629,12 +629,6 @@ impl Projector {
         self
     }
 
-    /// What the projection knows of the thread besides its log: the parts of the thread record
-    /// its frames carry ([`ThreadMeta`]).
-    pub fn meta(&self) -> &ThreadMeta {
-        &self.meta
-    }
-
     /// Whether the log has already opened the run `id` (a `RUN_STARTED` was written for it): what a
     /// stream that starts from a projection folded earlier asks before it replays the run a client
     /// attached to (ANR-1701). `false` means the run, if the log holds it, opened after the events

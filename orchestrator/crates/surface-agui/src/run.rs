@@ -27,7 +27,7 @@ use orch_core::{
 use orch_ports::{Clock, Ports, Principal};
 
 use crate::refuse::{check_accept, check_json, input_error};
-use crate::snapshots::{self, Snapshots};
+use crate::snapshots;
 use crate::stream::{Feed, Start, frames};
 use crate::{Intake, MAX_BODY_BYTES, State as SurfaceState};
 
@@ -91,8 +91,7 @@ pub(crate) async fn run<P: Ports>(
     }
     for _ in 0..MAX_ATTEMPTS {
         if let Some(feed) = attempt(
-            &state.app,
-            &state.snapshots,
+            &state,
             &principal,
             &agent,
             thread,
@@ -602,8 +601,7 @@ fn claims_of(
 /// again": a concurrent request with the same ids got there first, and this one is now a retry
 /// of it (an attach).
 async fn attempt<P: Ports>(
-    app: &std::sync::Arc<App<P>>,
-    snapshots: &Snapshots,
+    state: &SurfaceState<P>,
     principal: &Principal,
     agent: &AgentId,
     thread: ThreadId,
@@ -622,12 +620,17 @@ async fn attempt<P: Ports>(
         fork,
     } = *requested;
     let user = &principal.user;
+    let app = &state.app;
+    let snapshots = state.snapshots.as_ref();
     // The thread as the log holds it now, if there is one, and the person may act on it: a run
     // writes (a thread someone else owns is not the caller's to run, ADR 0033). Its projection is
     // the one the cache holds plus the events the log has after it, so a long thread is not folded
     // again on every send (ANR-1701, `snapshots`).
     let known = match app.find_thread(principal, thread).await? {
-        Some(record) => Some((record, snapshots.fold(app, principal, &record).await?)),
+        Some(record) => {
+            let folded = snapshots.fold(app, principal, &record).await?;
+            Some((record, folded))
+        }
         None => None,
     };
     // The ids the MCP surface derives from a user and a request id are not for a consumer to
@@ -773,15 +776,17 @@ async fn attempt<P: Ports>(
         };
         tracing::debug!(%thread, run = %run, "attaching to a run");
         // The response is the log's frames from that run's `RUN_STARTED`. The cache holds a prefix
-        // of the fold: when the run opened **after** it, the tail is all the stream needs, and when
-        // it opened inside it the whole log is folded, as every attach did before the cache.
-        let (projector, backlog) = if folded.whole || !folded.projector.has_run(&run) {
-            (folded.projector, folded.events)
-        } else {
-            (
+        // of the fold: when the run opened **after** it, the prefix's own state plus the tail is
+        // what the stream needs, and when it opened inside it the whole log is folded, as every
+        // attach did before the cache. It is the prefix that decides, never the head: the head's
+        // state already holds the run's job, and emitting the earlier frames from it would show a
+        // job number the log had not reached at that point (ANR-1701).
+        let (projector, backlog) = match folded.prefix {
+            Some(prefix) if !prefix.has_run(&run) => (prefix, folded.events),
+            _ => (
                 Projector::new(meta_of(&record)),
                 whole_log(app, principal, thread).await?,
-            )
+            ),
         };
         return Ok(Some(Feed {
             projector,

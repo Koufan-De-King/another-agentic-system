@@ -34,14 +34,15 @@
 //! A run writes to the log, so the thread of the sends grows by a few events per iteration: they
 //! are in the numbers, as they are in production.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 mod support;
 
 use std::time::{Duration, Instant};
 
 use orch_core::{
-    Actor, AgentId, AgentMessageData, AgentStatus, AgentStatusData, AgentStepData, EventBody, Origin,
-    StepKind, StepPhase, StepState, ThreadId, ThreadState, ThreadStateData, Timestamp, UserId,
-    UserMessageData,
+    Actor, AgentId, AgentMessageData, AgentStatus, AgentStatusData, AgentStepData, EventBody,
+    Origin, StepKind, StepPhase, StepState, ThreadId, ThreadState, ThreadStateData, Timestamp,
+    UserId, UserMessageData,
 };
 use orch_ports::{Commit, NewEvent, NewThreadRecord, ThreadStore};
 use serde_json::json;
@@ -215,7 +216,12 @@ async fn one_connect(harness: &Harness, thread: &str) -> Duration {
     let head = record.last_seq;
     let started = Instant::now();
     let response = harness
-        .connect_raw(thread, Some(ALICE), Some(&head.to_string()), Some("mode=run"))
+        .connect_raw(
+            thread,
+            Some(ALICE),
+            Some(&head.to_string()),
+            Some("mode=run"),
+        )
         .await;
     assert_eq!(response.status().as_u16(), 200);
     // The body is empty (nothing is replayed past the head): reading it to its end is the end of
@@ -287,8 +293,20 @@ async fn a_send_and_a_connect_on_a_long_thread() {
     let clone = started.elapsed();
 
     println!("\nANR-1701 benchmark: {count} events, {} turns", count / 6);
-    println!("  send     cold {:>8.3} ms   warm {:>8.3} ms (median of {RUNS})", ms(cold_send), ms(median(warm_sends)));
-    println!("  connect  cold {:>8.3} ms   warm {:>8.3} ms (median of {RUNS})", ms(cold_connect), ms(median(warm_connects)));
-    println!("  a fold of the whole log {:>8.3} ms, a clone of the projection {:>8.3} ms", ms(fold), ms(clone));
+    println!(
+        "  send     cold {:>8.3} ms   warm {:>8.3} ms (median of {RUNS})",
+        ms(cold_send),
+        ms(median(warm_sends))
+    );
+    println!(
+        "  connect  cold {:>8.3} ms   warm {:>8.3} ms (median of {RUNS})",
+        ms(cold_connect),
+        ms(median(warm_connects))
+    );
+    println!(
+        "  a fold of the whole log {:>8.3} ms, a clone of the projection {:>8.3} ms",
+        ms(fold),
+        ms(clone)
+    );
     println!();
 }

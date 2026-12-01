@@ -49,9 +49,6 @@ pub struct Connect {
     /// The highest `id:` the viewer holds or has been handed: the cursor, then that of every frame
     /// [`feed`](Self::feed) returned and every [`head_marker`](Self::head_marker) said.
     written: i64,
-    /// The preamble is owed and has not been written: set by [`resuming`](Self::resuming), whose
-    /// projection already holds the run that is open at the cursor.
-    preamble_owed: bool,
 }
 
 impl Connect {
@@ -70,54 +67,6 @@ impl Connect {
             started: cursor == 0,
             folded: 0,
             written: cursor,
-            preamble_owed: false,
-        }
-    }
-
-    /// A stream that starts from a projection already folded up to `folded`, for a client that
-    /// holds the log up to `cursor` — `cursor >= folded`, and the caller feeds the events after
-    /// `folded` (ANR-1701: a projection the surface kept, folded on to the cursor, instead of the
-    /// whole log folded again on every reconnect).
-    ///
-    /// It says exactly what [`new`](Self::new) says when the log is folded from the start: the
-    /// frames of the events after the cursor, and, before the first of them, the
-    /// [`resume_preamble`](Projector::resume_preamble) that re-opens the run the cursor sits in.
-    ///
-    /// # Panics
-    ///
-    /// Never: a `folded` beyond the cursor would mean the projection holds events the client does
-    /// not, whose frames this stream could not write, so it is treated as "nothing was folded"
-    /// and the caller is expected to feed the log from the start.
-    #[must_use]
-    pub fn resuming(projector: Projector, folded: i64, cursor: i64, head: i64, follow: Follow) -> Self {
-        let head = head.max(0);
-        let cursor = cursor.clamp(0, head);
-        if folded > cursor {
-            // The projection is ahead of the client: the frames in between are not in the log it
-            // will be fed, so this is not a stream it can be served from.
-            return Connect {
-                projector: Projector::new(projector.meta().clone()),
-                cursor,
-                head,
-                follow,
-                started: cursor == 0,
-                folded: 0,
-                written: cursor,
-                preamble_owed: false,
-            };
-        }
-        let started = folded >= cursor;
-        Connect {
-            projector,
-            cursor,
-            head,
-            follow,
-            started,
-            folded,
-            written: cursor,
-            // The projection already holds what is open at the cursor: it is owed before the first
-            // frame written, and only when there is something to re-open.
-            preamble_owed: started && cursor > 0,
         }
     }
 
@@ -142,11 +91,6 @@ impl Connect {
         if !self.started && event.seq > self.cursor {
             // The log has no event at the cursor itself; start from what was folded.
             self.started = true;
-            out.extend(self.projector.resume_preamble());
-        }
-        // A stream that started from a projection already folded ([`resuming`](Self::resuming))
-        // never reaches the cursor here: it owes the preamble before the first frame it writes.
-        if std::mem::take(&mut self.preamble_owed) {
             out.extend(self.projector.resume_preamble());
         }
         let frames = self.projector.apply(event, Audience::Viewer);

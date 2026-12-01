@@ -16,7 +16,6 @@
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
-use std::sync::Arc;
 
 use axum::Extension;
 use axum::extract::{Path, State};
@@ -37,7 +36,6 @@ use serde::Deserialize;
 use crate::State as SurfaceState;
 use crate::refuse::check_accept;
 use crate::run::meta_of;
-use crate::snapshots::{Key, Snapshots};
 use crate::stream::{sse, sse_head};
 
 /// The query of the connect route.
@@ -87,40 +85,16 @@ pub(crate) async fn connect<P: Ports>(
     // 404 is decided here, before any stream byte is sent.
     let thread = parse_thread_id(&id)?;
     let record = state.app.get_thread(&principal, thread).await?;
-    let head = record.last_seq;
-    // The log the viewer does not hold yet. When this process has folded the thread already and
-    // the viewer's cursor is at or after what it holds, the projection is folded on to the cursor
-    // and the stream starts there, instead of folding the whole log again on every reconnect
-    // (ANR-1701). Otherwise — a first look at the thread, a cursor behind the cache — the log is
-    // folded from the first event, as it always was, because the frames before the cursor are the
-    // ones such a viewer needs.
-    let held = cursor.clamp(0, head);
-    let folded = match state.snapshots.checkpoint(&record) {
-        Some(seq) if seq <= held => Some(
-            state
-                .snapshots
-                .fold_until(&state.app, &principal, &record, held)
-                .await?,
-        ),
-        _ => None,
-    };
-    let (connect, after) = match folded {
-        Some(folded) => (
-            Connect::resuming(folded.projector, folded.seq, held, head, follow),
-            folded.seq,
-        ),
-        None => (Connect::new(meta_of(&record), cursor, head, follow), 0),
-    };
-    // From the first event the stream needs: the whole log, or what the cache did not hold. What
-    // the fold up to the cursor was silent about is what makes the preamble the same on every
-    // replica. `head` is `record.last_seq`; what arrives after it is live.
+    let connect = Connect::new(meta_of(&record), cursor, record.last_seq, follow);
+    // From the first event, always: the fold up to the cursor is silent, and is what makes the
+    // preamble the same on every replica. `head` is `record.last_seq`; what arrives after it is
+    // live.
     // The log, and the live text of the thread's replies mixed in (ADR 0027).
-    let live = state.app.thread_feed(&principal, thread, after).await?;
+    let live = state.app.thread_feed(&principal, thread, 0).await?;
     tracing::debug!(
         %thread,
         cursor = connect.cursor(),
-        head,
-        from = after,
+        head = record.last_seq,
         ?follow,
         "a viewer connected"
     );
@@ -129,14 +103,7 @@ pub(crate) async fn connect<P: Ports>(
     // fresh token, and is shown what it missed.
     let budget = stream_budget(&principal, state.app.ports().clock().now(), state.lifetime);
     let frames = hold(
-        bounded(
-            frames(
-                connect,
-                live,
-                Some((Arc::clone(&state.snapshots), Key::of(&record))),
-            ),
-            budget,
-        ),
+        bounded(frames(connect, live), budget),
         state.app.open_subscriber(),
     );
     let sse = Sse::new(frames).keep_alive(keep_alive(state.keepalive));
@@ -222,7 +189,7 @@ fn shared_response<P: Ports>(
         "a reader of a shared thread connected"
     );
     let frames = hold(
-        bounded(frames(connect, live, None), budget),
+        bounded(frames(connect, live), budget),
         (permit, state.app.open_subscriber()),
     );
     let sse = Sse::new(frames).keep_alive(keep_alive(state.keepalive));
@@ -242,15 +209,9 @@ fn shared_response<P: Ports>(
 /// frame, such as `thread_shared`), the stream says it with an `id:` alone, once the frames of
 /// that event are written ([`Connect::head_marker`]): a viewer that waits for its `id:` to reach
 /// the thread's `lastSeq` would otherwise wait for ever.
-///
-/// `publisher` is the owner's stream's: once the replay has reached the head the viewer connected
-/// at, the projection is filed in the surface's cache, so the next request for this thread folds
-/// only what comes after it (ANR-1701). A reader of a share link gets `None`: the log it is shown
-/// is rewritten for it, so its projection is not the owner's.
 fn frames(
     connect: Connect,
     live: BoxStream<'static, FeedItem>,
-    publisher: Option<(Arc<Snapshots>, Key)>,
 ) -> impl Stream<Item = Result<SseEvent, Infallible>> + Send {
     struct St {
         connect: Connect,
@@ -260,9 +221,6 @@ fn frames(
         /// The `seq` the log has been read to, to be written as an `id:` alone once `pending` is
         /// empty: it comes after the frames of the event it names.
         head: Option<i64>,
-        publisher: Option<(Arc<Snapshots>, Key)>,
-        /// The last `seq` folded, which is what a filed projection is of.
-        folded: i64,
     }
     let st = St {
         connect,
@@ -270,8 +228,6 @@ fn frames(
         live,
         pending: VecDeque::new(),
         head: None,
-        publisher,
-        folded: 0,
     };
     futures::stream::unfold(st, |mut st| async move {
         loop {
@@ -294,17 +250,9 @@ fn frames(
             match item {
                 FeedItem::Event(event) => {
                     let said = st.connect.feed(&event);
-                    st.folded = st.folded.max(event.seq);
                     let said = st.overlay.logged(st.connect.projector(), said);
                     st.pending.extend(said);
                     st.head = st.connect.head_marker();
-                    // The replay has reached the head the viewer connected at: the projection is
-                    // now the fold of the log up to `folded`, which is what a later request wants.
-                    if st.connect.caught_up()
-                        && let Some((snapshots, key)) = st.publisher.take()
-                    {
-                        snapshots.put(key, st.folded, st.connect.projector().clone());
-                    }
                 }
                 // Before the replay is over the pieces would be attributed to an old invocation.
                 FeedItem::Live(piece) if st.connect.caught_up() => {
