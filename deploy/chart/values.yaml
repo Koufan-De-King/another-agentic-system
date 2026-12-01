@@ -210,7 +210,7 @@ orchestrator:
     repository: ghcr.io/vymalo/another-agentic-system/orchestrator
     # Bumped on every green build of main by .github/workflows/orchestrator.yml (`sha-<7 hex>`).
     # A plain key, so deploy/chart/bump-tag.sh can edit it.
-    tag: sha-4819167
+    tag: sha-3842db0
     pullPolicy: IfNotPresent
   # Processes of role `all`. 1 (default): `Recreate`, nothing else rendered. 2 or more: a RollingUpdate (maxUnavailable 0, maxSurge 1) and a
   # PodDisruptionBudget (maxUnavailable 1), no HPA (the owner's decision, 2026-11-28). Refused unless `artifacts.store: s3` (the directory store is
